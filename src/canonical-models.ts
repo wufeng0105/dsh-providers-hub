@@ -227,6 +227,78 @@ const TODAY_CANONICAL_OVERRIDES: Readonly<Record<string, string>> = Object.freez
 })
 
 /**
+ * **`deepseek-flash` 家族 → DeepSeek V4.1 Flash** 的规范键补丁。
+ *
+ * ## 依据（不是凭名字猜的）
+ *
+ * - `aggregate-adapter.ts` 的拒绝降级注释与 `lobsterai-product.ts` 已明确记录：
+ *   远端专有 id `deepseek-flash` 即**真 V4.1 Flash**（远端可用时下发它，兜底表才
+ *   用更旧的 `deepseek-v4-flash`）。lobsterai 早已登记此条。
+ * - 用户 2026-12 确认：baizhi / monkeycode（国内、国际两站）/ qurwork 的
+ *   `deepseek-flash` 同为 V4.1 Flash，且**写法带杠与不带杠两种**（`deepseek-flash`
+ *   与 `deepseekflash`），两种都归并。
+ *
+ * ## ⚠️ 只并入 V4.1 Flash，不会误吸更旧的型号
+ *
+ * `deepseek-v4-flash`（更旧的型号）经 `normalizeModelKey` 得 `deepseek-v4-flash`，
+ * 与本表的 `deepseek-flash` / `deepseekflash` **键恒不同** ⇒ 不会被顺带吸进
+ * `deepseek-v4-1-flash`（数字后缀 `normalizeModelKey` 不剥，见模块头「保守方向」）。
+ *
+ * ## ⚠️ 为什么用共享常量
+ *
+ * 与 `MAGICREW_CANONICAL_OVERRIDES` / `AUTOCLAW_CANONICAL_OVERRIDES` 同因：几家
+ * 共用同一批 id 写法 ⇒ 补丁必须逐个相同，复制多份会让「加一条只改一处」变成静默
+ * 漏并（某家自成一个孤立虚拟模型，聚合轮换列表里永远看不到它，零报错零日志）。
+ */
+const DEEPSEEK_FLASH_CANONICAL_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
+  'deepseek-flash': 'deepseek-v4-1-flash',
+  'deepseekflash': 'deepseek-v4-1-flash',
+})
+
+/**
+ * **qoder / qodercn 的 `dfmodel`（DeepSeek-Flash）→ V4.1 Flash** 的规范键补丁。
+ *
+ * ## 依据
+ *
+ * - `docs/agent-notes/providers-qoder.md` 逐字记录：目录里 `dfmodel` 的
+ *   `display_name = "DeepSeek-Flash"`，且上游在 2026-10-20 把它改成了
+ *   `price_factor = 0` + `is_free`（免费）—— 与「1017」遥控文案同源
+ *   （`ide-text` 键 `modelSelector.item.dfmodel.markdownDescription`）。
+ * - 用户 2026-12 确认：qoder 的「DeepSeek-Flash」就是 V4.1 系，要并入主行。
+ *
+ * ## ⚠️ 为什么必须走补丁而不是 name 通道
+ *
+ * qoder 虽是 `name` 通道，但 `dfmodel` 的展示名 `DeepSeek-Flash` 归一化后得
+ * `deepseek-flash` —— 与主键 `deepseek-v4-1-flash` **不同**（它没有 4.1 版本号）
+ * ⇒ name 通道只把它归成一个孤立的 `deepseek-flash` 虚拟模型，**并不到主行**。
+ * 登记本条后 `via: 'patch'` 直接指向主键。
+ *
+ * ⚠️ 同表的 `dmodel`（DeepSeek-V4-Pro）**不**受影响 —— 它的展示名带 V4-Pro，
+ * 归一化后自成 `deepseek-v4-pro`，与本补丁的键恒不同。
+ */
+const QODER_DFMODEL_CANONICAL_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
+  'dfmodel': 'deepseek-v4-1-flash',
+})
+
+/**
+ * **raccoon 的日期快照后缀**（`sn-deepseek-v4-1-flash-1017`）→ V4.1 Flash 主键。
+ *
+ * ## 依据
+ *
+ * `raccoon-product.ts` 逐字记录（2026-11-17）：上游把 `sn-deepseek-v4-1-flash`
+ * 换成了同族版本 `sn-deepseek-v4-1-flash-1017`（**旧 id 已不在目录里**）。
+ * `normalizeModelKey` 剥 `sn-` 后得 `deepseek-v4-1-flash-1017`，与主键
+ * `deepseek-v4-1-flash` 不同 ⇒ 自成一个孤立虚拟模型。与 codearts / modelscope /
+ * qiniu 的 `-1017` 同因同形，归入主键。
+ *
+ * ⚠️ 旧 id `sn-deepseek-v4-1-flash`（存量会话兼容条目）**无需登记**：
+ * 剥 `sn-` 后就是主键本身，归一化天然命中。
+ */
+const RACCOON_DATE_SUFFIX_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
+  'deepseek-v4-1-flash-1017': 'deepseek-v4-1-flash',
+})
+
+/**
  * 豆包（`doubao`）的规范键补丁。
  * 豆包远端 / 兜底目录使用的是数字代号与 `person-*-YYYYMMDD` 前后缀 id，
  * 这里显式归入跨渠道既有的规范键，避免拆成孤立虚拟模型。
@@ -458,6 +530,53 @@ export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string
     today: TODAY_CANONICAL_OVERRIDES,
     todayintl: TODAY_CANONICAL_OVERRIDES,
     doubao: DOUBAO_CANONICAL_OVERRIDES,
+    /**
+     * **`deepseek-flash` 家族（baizhi / monkeycode 两站 / qurwork）** —— 归入 V4.1 Flash。
+     *
+     * ⚠️ 与 lobsterai 那条**同因同形**：id 是 `deepseek-flash`（真 V4.1 Flash，见
+     * `aggregate-adapter.ts` 的降级注释与用户确认），不登记则每家自成一个**孤立
+     * 虚拟模型**，聚合的「DeepSeek V4.1 Flash」轮换列表里**永远看不到它们**
+     * （症状静默）。四家共用上面那个常量，避免「加一条只改一处」的漏并。
+     */
+    baizhi: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
+    monkeycode: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
+    monkeycodeintl: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
+    qurwork: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
+    /**
+     * **qoder / qodercn 的 `dfmodel`（DeepSeek-Flash）** —— 用户确认是 V4.1 系，
+     * 归入主键 `deepseek-v4-1-flash`（与上面 DEEPSEEK_FLASH 家族同一条主行）。
+     * 依据与注意事项见 `QODER_DFMODEL_CANONICAL_OVERRIDES` 的注释。
+     */
+    qoder: QODER_DFMODEL_CANONICAL_OVERRIDES,
+    qodercn: QODER_DFMODEL_CANONICAL_OVERRIDES,
+    /**
+     * **raccoon 的日期快照后缀**（`sn-deepseek-v4-1-flash-1017`）—— 归入主键。
+     * 依据见 `RACCOON_DATE_SUFFIX_OVERRIDES` 的注释。
+     */
+    raccoon: RACCOON_DATE_SUFFIX_OVERRIDES,
+    /**
+     * **七牛云（qiniu）的日期快照后缀**（`deepseek-v4.1-flash-1017`）。
+     *
+     * ⚠️ 与 codearts / modelscope 的 `-1017` **同因同形**：`qiniu-product.ts` 的
+     * 窗口表里明文登记 `deepseek/deepseek-v4.1-flash-1017`（在服务），而它经
+     * `normalizeModelKey` 剥命名空间后是 `deepseek-v4-1-flash-1017`，与无后缀的
+     * 主键 `deepseek-v4-1-flash` **键不同** ⇒ 自成一个孤立虚拟模型，主行轮换不到
+     * 七牛。归入主键。
+     */
+    qiniu: Object.freeze({
+      'deepseek/deepseek-v4.1-flash-1017': 'deepseek-v4-1-flash',
+    }),
+    /**
+     * **AStudio 的内部代号**（`xdeepseek-flash-in`）。
+     *
+     * ⚠️ `astudio-product.ts` 的注释逐字记录：`clientType:21` + `studioVersion:3.6.4`
+     * 时目录多出 `xdeepseek-flash-in` = **DeepSeek-V4.1-Flash**。id 是内部代号，
+     * 经归一化得 `xdeepseek-flash-in`，与任何一家的主键都对不上 ⇒ 不登记则自成
+     * 孤立虚拟模型。归入 V4.1 Flash 主键。
+     */
+    astudio: Object.freeze({
+      'xdeepseek-flash-in': 'deepseek-v4-1-flash',
+    }),
   })
 
 /**
@@ -581,6 +700,10 @@ const CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   'kimi-k2-6': 'Kimi-K2.6',
   'kimi-k2-5': 'Kimi-K2.5',
   'minimax-m3': 'MiniMax-M3',
+  // ⚠️ MiniMax-M4：qurwork 静态目录明文下发 `MiniMax-M4`；未登记时聚合选择器里
+  //    显示裸键 `minimax-m4`，与同表 `MiniMax-M3` 的写法不一致、也认不出是哪个模型。
+  //    写法取自上游官方模型名（qurwork 的 `name` 逐字一致），不是我们编的。
+  'minimax-m4': 'MiniMax-M4',
   'minimax-m2-7': 'MiniMax-M2.7',
   'minimax-m2-7-highspeed': 'MiniMax-M2.7-highspeed',
   'minimax-m3-1-flash': 'MiniMax-M3.1-Flash',
@@ -616,6 +739,11 @@ const CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   'kimi-k3-1-pro-highspeed': 'Kimi-K3.1-Pro-Highspeed',
   'mimo-v2-6-pro': 'MiMo-V2.6-Pro',
   'mimo-v2-6-flash': 'MiMo-V2.6-Flash',
+  // ⚠️ Codely-Core：codely 兜底表的 `name` 就是 id 原样（渠道不下发展示名）⇒
+  //    键即裸键。登记为首字母大写，与 MiniMax-M4 / GLM-5.3-Flash 同一书写风格。
+  //    它是 Codely 自有的规格模型（Unity 团结引擎），不属于 DeepSeek / GLM /
+  //    MiniMax 任何一族，故单独一条，不做任何跨渠道合并。
+  'codely-core': 'Codely-Core',
 })
 
 /** 规范键 → 展示名；未登记的回退为键本身（不编造）。 */

@@ -178,7 +178,7 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
           name: 'sidebar.panellist',
           id: JET_HUB_PANEL_KEY,
           order: JET_HUB_SIDEBAR_ORDER,
-          label: () => 'Jet Hub',
+          label: () => '模型聚合',
         }, JetHubSidebarIcon);
         return;
       }
@@ -259,7 +259,7 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
           name: 'settings.section',
           id: JET_HUB_PANEL_KEY,
           order: 50,
-          label: () => 'Jet Hub',
+          label: () => '模型聚合',
           inject: () => ({ rpcCall }),
         }, JetHubPageForSettings);
         return;

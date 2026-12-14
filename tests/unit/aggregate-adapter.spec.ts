@@ -369,7 +369,7 @@ describe('AggregateAdapter：目录播报', () => {
    * 根因：`nameOf` 只回规范名，而倍率其实早就算好了（`CandidateEntry.price`），
    * 只是从没被展示层用过 ⇒ 用户在聚合下看不到价格，无法判断「挑的是不是便宜的」。
    */
-  it('★ 选择器名带倍率后缀（取最便宜的候选）', async () => {
+  it('★ 选择器不带倍率徽标（用户 2026-12-14 要求：只显示纯模型名）', async () => {
     const adapter = new AggregateAdapter(makeCtx({
       buddy: [{ id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash · x0.15' }],
     }), { accountPool: makePool() })
@@ -377,10 +377,11 @@ describe('AggregateAdapter：目录播报', () => {
     const models = await adapter.listModels(AGGREGATE_PROVIDER)
     const entry = models.find((m) => m.id === 'deepseek-v4-1-flash')
     expect(entry!.name).toBe('DeepSeek V4.1 Flash')
-    expect(badgeText(entry!), '倍率走 badge 通道（issue #100）').toBe('最低 x0.15')
+    // ⚠️ 2026-12-14：选择器里连 badge 也不下发（用户要求「最低倍率不出现」）。
+    expect(badgeText(entry!), '选择器里不得挂倍率徽标').toBeUndefined()
   })
 
-  it('★ 多个候选时取**最便宜**的那个倍率（轮换的第二判据就是倍率升序）', async () => {
+  it('★ 多候选且价格各异时同样不带徽标（选择器路径彻底无倍率）', async () => {
     const adapter = new AggregateAdapter(makeCtx({
       buddy: [{ id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash · x0.29' }],
       codearts: [{ id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash · x0.03' }],
@@ -388,12 +389,11 @@ describe('AggregateAdapter：目录播报', () => {
     await warmCatalog(adapter)
     const models = await adapter.listModels(AGGREGATE_PROVIDER)
     const entry = models.find((m) => m.id === 'deepseek-v4-1-flash')
-    // 最便宜的是 codearts 的 x0.03 —— 那才是最可能被路由到的那个价。
     expect(entry!.name).toBe('DeepSeek V4.1 Flash')
-    expect(badgeText(entry!), '倍率走 badge 通道（issue #100）').toBe('最低 x0.03')
+    expect(badgeText(entry!), '选择器里不得挂倍率徽标').toBeUndefined()
   })
 
-  it('★ 全部候选都无倍率标注 ⇒ 不加后缀（不得渲染出 xInfinity）', async () => {
+  it('★ 全部候选都无倍率标注 ⇒ 无徽标、无 Infinity（不得渲染出 xInfinity）', async () => {
     const adapter = new AggregateAdapter(makeCtx({
       buddy: [{ id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash' }],
     }), { accountPool: makePool() })
@@ -402,11 +402,10 @@ describe('AggregateAdapter：目录播报', () => {
     const entry = models.find((m) => m.id === 'deepseek-v4-1-flash')
     expect(entry!.name).toBe('DeepSeek V4.1 Flash')
     expect(entry!.name).not.toContain('Infinity')
+    expect(badgeText(entry!)).toBeUndefined()
   })
 
-  it('★ 倍率为 0 显示「免费」（本仓库既有口径）', async () => {
-    // ⚠️ 必须用一个**已接入临期折算**的渠道（buddy）：未接入的候选会被
-    //    `pickerNameOf` 的价格过滤剔掉（见下一条用例），拿不到「免费」。
+  it('★ 倍率为 0 同样不显示徽标（选择器路径彻底无倍率）', async () => {
     const adapter = new AggregateAdapter(makeCtx({
       buddy: [{ id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash · 免费' }],
     }), { accountPool: makePool() })
@@ -414,23 +413,14 @@ describe('AggregateAdapter：目录播报', () => {
     const models = await adapter.listModels(AGGREGATE_PROVIDER)
     const entry = models.find((m) => m.id === 'deepseek-v4-1-flash')
     expect(entry!.name).toBe('DeepSeek V4.1 Flash')
-    expect(badgeText(entry!), '倍率走 badge 通道（issue #100）').toBe('最低 免费')
+    expect(badgeText(entry!), '选择器里不得挂倍率徽标').toBeUndefined()
   })
 
-  it('★★ 跨临期档：显示的倍率不得声称「本次就用这个价」（真实缺陷，复审实测）', async () => {
-    // ⚠️ 这条是本组唯一覆盖**跨临期档**的用例，而缺陷恰恰只在跨档时出现
-    //    （其余用例的候选都在同一档，故取全局最小 === 取该档最小，二者无差别
-    //    ⇒ 对缺陷免疫，属覆盖缺口而非假用例）。
-    //
-    // 缺陷机制：`rankCandidates` 的第一判据是**临期升序**，倍率只在**同档内**才
-    // 起作用。初版 `pickerNameOf` 取全局最小 price 并直接拼 `· x0.03`，于是：
-    //   候选 buddy x0.29（临期最早）/ codearts x0.03（临期晚）
-    //   ⇒ 选择器显示 x0.03，实际发往 buddy（x0.29）。
-    // 用户据此以为「聚合会挑便宜的」，而实际挑的是最贵的 —— 与原报障的诉求相反。
-    //
-    // 修法是**如实表达下界**：`最低 x…` 只声称「该虚拟模型下最便宜的可路由候选」，
-    // 不声称本次会用它。（无法按「临期最早那档」取真实价：`CandidateEntry` 不含
-    // `expiry`，而本方法契约要求**同步**、不能在选择器渲染路径上打网络。）
+  it('★★ 跨临期档：选择器不再报任何倍率（原「最低 x…」误导场景随徽标一起消失）', async () => {
+    // 历史背景（保留给后人）：badge 时代本用例曾断言「最低 x0.03」，
+    // 防止把全局最小价说成「本次就用这个价」。现在选择器彻底不报倍率，
+    // 该误导形态整体消失 —— 价格信息仍在面板（describeCatalog 的
+    // candidates[].price）与设置页「显示列表」逐条可见。
     const adapter = new AggregateAdapter(makeCtx({
       buddy: [{ id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash · x0.29' }],
       codearts: [{ id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash · x0.03' }],
@@ -439,11 +429,8 @@ describe('AggregateAdapter：目录播报', () => {
     const models = await adapter.listModels(AGGREGATE_PROVIDER)
     const entry = models.find((m) => m.id === 'deepseek-v4-1-flash')
     expect(entry, '虚拟模型必须存在').toBeDefined()
-    // ⛔ 修前这里是 `· x0.03`（读起来像「本次就用 0.03」，而实际可能发往 x0.29）。
     expect(entry!.name).toBe('DeepSeek V4.1 Flash')
-    expect(badgeText(entry!), '必须标明这是下界，不能声称本次就用它').toBe('最低 x0.03')
-    // ⚠️ 「最低」二字不可省 —— 该断言已由上一行（badge 文本）承担；
-    //    `name` 现在只承担身份（issue #100），不含倍率。
+    expect(badgeText(entry!)).toBeUndefined()
   })
 
   it('★ 倍率只加在选择器路径上：resolveModel 仍是规范名（三处既有断言钉住）', async () => {    // ⚠️ `resolveModel` / `describeCatalog` 的名字被逐字钉住（本文件 :88、
@@ -459,15 +446,13 @@ describe('AggregateAdapter：目录播报', () => {
 
   it('★ 未接入临期折算的候选不参与报价（它永远不会被路由到）', async () => {
     // ⚠️ `cline` 在 `AGGREGATE_CHANNELS` 里，但**不在** `WIRED_EXPIRY_PROVIDERS` 里
-    //   （`expiryProbe` 对它返回 UNUSABLE ⇒ 永不路由）。把它的价格显示出来等于
-    //    替一个用不上的候选报价（规格 §9.2.1：只广告可路由的东西）。
-    //
+    //   （`expiryProbe` 对它返回 UNUSABLE ⇒ 永不路由）。
     // ⚠️ 必须同时给一个**已接入**的候选（buddy），否则整条虚拟模型会被
     //    `refreshCatalog` 的模型层过滤掉（「至少有一个已接入候选」），
     //    用例就变成在测「模型不存在」而不是在测价格过滤 —— 那是一条**恒真**的假用例
     //   （第一版就是这么写错的：只用 cline，`entry` 直接是 undefined）。
     //
-    // cline 报 x0.01（最便宜）：若过滤失效就会显示它。
+    // cline 报 x0.01（最便宜）：badge 时代若过滤失效就会显示它。
     const adapter = new AggregateAdapter(makeCtx({
       buddy: [{ id: 'deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash · x0.15' }],
       cline: [{ id: 'cline-free/deepseek-v4.1-flash', name: 'Deepseek-V4.1-Flash · x0.01' }],
@@ -478,7 +463,7 @@ describe('AggregateAdapter：目录播报', () => {
     // 前置断言：模型确实在（否则下面那条断言会因 undefined 而**假通过**的变体）。
     expect(entry, '虚拟模型必须存在（buddy 是已接入候选）').toBeDefined()
     expect(entry!.name).toBe('DeepSeek V4.1 Flash')
-    expect(badgeText(entry!), '倍率走 badge 通道（issue #100）').toBe('最低 x0.15')
+    expect(badgeText(entry!), '选择器里不得挂倍率徽标').toBeUndefined()
   })
 
   it('被用户关闭的虚拟模型不播报（套 disabledModelsFor 黑名单）', async () => {
@@ -1776,7 +1761,7 @@ describe('★ 未接入临期折算的渠道：模型**仍然可见**（用户 2
     expect(byProvider.cline, '未接入 ⇒ 默认不参与').toBe('default-rejected')
   })
 
-  it('★ 手工打开未接入候选 ⇒ 它变成 allowed 且价格进入「最低」报价', async () => {
+  it('★ 手工打开未接入候选 ⇒ 它变成 allowed 且价格逐条可见（面板路径）', async () => {
     // ⚠️ 两个方向都要测：只测「默认不参与」时，把白名单接线整段删掉用例仍然全绿。
     const adapter = new AggregateAdapter(
       makeCtx({
@@ -1794,11 +1779,13 @@ describe('★ 未接入临期折算的渠道：模型**仍然可见**（用户 2
     const cline = entry!.candidates.find((c) => c.provider === 'cline')
     expect(cline!.state).toBe('allowed')
     expect(cline!.expiryWired, '客户端据此决定「关掉时写哪张表」').toBe(false)
-    // 手工打开后它的价格该算进「最低」—— 否则选择器会说谎（更便宜的候选被用上却没报）。
+    // ⚠️ 2026-12-14 起选择器不报倍率 —— 价格的可见性改由**面板**承担：
+    //    手工打开的 cline 价格 x0.01 必须出现在 describeCatalog 的逐候选价格里。
     const models = await adapter.listModels(AGGREGATE_PROVIDER)
     const opened = models.find((m) => m.id === 'deepseek-v4-1-flash')
     expect(opened!.name, 'issue #100：名字只承担身份').toBe('DeepSeek V4.1 Flash')
-    expect(badgeText(opened), '倍率走 badge，且要算进「最低」').toBe('最低 x0.01')
+    expect(badgeText(opened), '选择器里不得挂倍率徽标').toBeUndefined()
+    expect(cline!.price, '手工打开的候选价格必须逐条可见（面板路径承担报价）').toBe(0.01)
   })
 
   it('`auto` 始终在目录里（它不参与任何过滤，池跨全部渠道）', async () => {
@@ -4183,15 +4170,15 @@ describe('aggregate：目录加载不得同步折算余额（实测 7 秒）', (
     for (let i = 0; i < 10; i += 1) await Promise.resolve()
     await new Promise((resolve) => { setTimeout(resolve, 0) })
 
-    // 落地点 ①：再次 listModels 能看到折算出来的虚拟模型（含倍率后缀）。
+    // 落地点 ①：再次 listModels 能看到折算出来的虚拟模型。
     const second = await adapter.listModels(AGGREGATE_PROVIDER)
     expect(second.map((m) => m.id), '★ 后台补算完成后必须能被再次播报').toContain('deepseek-v4-1-flash')
     const computed = second.find((m) => m.id === 'deepseek-v4-1-flash')
     expect(computed?.name, 'issue #100：名字只承担身份').toBe('DeepSeek V4.1 Flash')
     expect(
       badgeText(computed),
-      '★ 且是**折算过**的那一份（倍率来自真实目录）',
-    ).toBe('最低 x0.15')
+      '★ 选择器里不挂倍率徽标（2026-12-14 用户要求）',
+    ).toBeUndefined()
 
     // 落地点 ②：同步视图（设置页开关清单的来源）也立刻可见。
     expect(adapter.listAllModels().map((m) => m.id)).toContain('deepseek-v4-1-flash')

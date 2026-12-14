@@ -32,7 +32,7 @@ import { LlmError } from './llm-error-compat.js'
 // ⚠️ `contentHasImage` 是**值导入**（`auto-adapter.ts` 同款）：带图判定必须与宿主
 // capability 判据**同一函数**（它含 tool-result 递归），自己写一遍必然漂移。
 import { LlmAdapter, ProviderRequestId, ReasoningEffortId, contentHasImage } from '@deepseek-ai/dsh-llm'
-import type { LlmErrorOptions, LlmModelBadge } from '@deepseek-ai/dsh-llm'
+import type { LlmErrorOptions } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
   LlmModelInfo,
@@ -909,8 +909,8 @@ export class AggregateAdapter extends LlmAdapter {
   /**
    * 某条候选当前的三态门控（**唯一判据**，同步、零网络：只读注入的三张表）。
    *
-   * ⚠️⚠️ **只有这一处实现**：`describeCatalog` 下发 `state`、`pickerNameOf` 统计
-   * 「当前参与」的价格，都调它。两处各写一遍判据必然漂移（本仓库有过「同一文件
+   * ⚠️⚠️ **只有这一处实现**：`describeCatalog` 下发 `state`、`candidatesFor`
+   * 建池过滤，都调它。两处各写一遍判据必然漂移（本仓库有过「同一文件
    * 两套同义判据」的缺陷史）。
    *
    * ⚠️ `WIRED_EXPIRY_PROVIDERS` 的引用也**只在此一处**（`candidatesFor` 的建池过滤
@@ -1024,7 +1024,7 @@ export class AggregateAdapter extends LlmAdapter {
     //    这一腿是**语义对齐 / 兜底**：保持「凡是写入目录或门控相关表的端点都失效」
     //    这条规则不破例（见 `jet-hub-rpc.ts` import 处的规则注释），万一将来
     //    `buildVirtualModels` 真的依赖了它们，这里**已经**是对的。
-    //    ⇒ 那三张表**真实**影响的是 `gateOf` / `rejectedFor`、`pickerNameOf` /
+    //    ⇒ 那三张表**真实**影响的是 `gateOf` / `rejectedFor` /
     //      `isAllDefaultsUnopened`（都每次现算、无缓存）与 `routingFingerprint()`；
     //      「改表 ⇒ 候选序缓存失效」的**真实**机制是 `clearChoiceCache()`
     //      （正确性另有 `routingFingerprint()` 兜底，见 `candidatesFor`）。
@@ -1560,13 +1560,22 @@ export class AggregateAdapter extends LlmAdapter {
        * 未命中就不声明（与「未知」同义，不猜）。
        */
       const contextWindow = this.cachedContextWindowOf(model.key)
-      // ★ issue #100：倍率走 `badge`，`name` 只承担模型身份（维护者拍板的那一条）。
-      const badge = this.pickerBadgeOf(model)
+      /**
+       * ⚠️ **模型选择器里不挂倍率徽标**（用户要求，2026-12-14）。
+       *
+       * 历史：倍率曾先拼进 `name`（`GLM-5.3 · 最低 x0.06`），issue #100 挪到
+       * 宿主 `badge` 通道。现在用户要求选择器里连这枚徽标也不要 ——
+       * 只显示纯模型名，`LlmModelInfo.badge` 干脆不下发。
+       *
+       * ⚠️ 倍率信息**没有丢**：聚合面板的候选子列表（`describeCatalog` 的
+       * `candidates[].price`）与设置页「显示列表」仍逐条显示各渠道倍率；
+       * 渠道自身的目录（普通 provider 的 `listModels`）也仍带倍率后缀。
+       * 选择器这一处是**刻意**省略，不是遗漏。
+       */
       const entry: LlmModelInfo & { contextWindow?: number } = {
         provider,
         id: model.key,
         name: this.nameOf(model),
-        ...(badge === undefined ? {} : { badge }),
         inputModalities: ['text', 'image'],
         ...contextWindow === undefined ? {} : { contextWindow },
       }
@@ -1744,7 +1753,7 @@ export class AggregateAdapter extends LlmAdapter {
     }
   }
 
-  /** 虚拟模型的展示名 —— **设置页与解析路径用**（不带倍率，见 {@link pickerNameOf}）。
+  /** 虚拟模型的展示名 —— **设置页与解析路径用**（一律不带倍率）。
    *
    * ⚠️ **不加「（单渠道）」之类的后缀**（与 brief 初版的 `nameOf` 不同）：
    * 设计文档 §12.1（`docs/superpowers/specs/2026-10-06-aggregate-provider-design.md`
@@ -1760,8 +1769,8 @@ export class AggregateAdapter extends LlmAdapter {
    * 既有断言逐字钉住（`aggregate-adapter.spec.ts:88`、`aggregate-rejections.spec.ts:251`、
    * `aggregate-catalog.spec.ts:21` 全是 `'DeepSeek V4.1 Flash'`），且 `describeCatalog`
    * 的候选子列表**逐条**显示倍率（`candidateRowLabel`）—— 在模型名上再叠一次
-   * 会出现「两个倍率」的重复展示。倍率只加在**模型选择器**那一条路径上，
-   * 即 {@link pickerNameOf}。
+   * 会出现「两个倍率」的重复展示。2026-12-14 起模型选择器（`listModels`）也
+   * **不再**挂倍率徽标（用户要求）⇒ 本适配器**所有**路径都只回规范名。
    */
   private nameOf(model: VirtualModel): string {
     return model.name
@@ -1817,99 +1826,6 @@ export class AggregateAdapter extends LlmAdapter {
     }
     return { ready: true }
   }
-
-  /**
-   * **模型选择器**里的展示名 = 规范名 + 倍率后缀（如 `GLM-5.3-Flash · 最低 x0.06`）。
-   *
-   * ## 为什么需要它（用户报障 2026-10-08）
-   *
-   * 用户原话：「没倍率显示？」—— 切到聚合后，选择器里每条虚拟模型**都没有倍率**，
-   * 而同屏的普通渠道（`GLM-5.3-Flash · x0.06`）有。用户据此无法判断「聚合给我
-   * 挑的是不是便宜的那个」，而本功能的全部卖点正是「省钱烧临期」。
-   *
-   * 根因：`nameOf` 只回规范名，而倍率其实**早就算好了** ——
-   * `aggregate-catalog.ts` 的 `CandidateEntry.price` 就是 `priceFactorFromName(realName)`
-   * 的结果，只是从没被展示层用过。
-   *
-   * ## ⚠️⚠️ 为什么文案是「**最低** x…」而不是直接 `· x…`（真实缺陷，复审实测）
-   *
-   * 初版取全局最小 `price` 并直接拼成 `· x0.03`，其注释推理是「轮换的**第二**判据
-   * 是同临期档内倍率升序 ⇒ 最便宜候选最可能被选中」。**该推理在跨临期档时不成立**：
-   * `rankCandidates` 的第一判据是**临期升序**，倍率只在**同档内**才起作用。
-   * 复审实测（真实 `lib/aggregate-adapter.js` + 真实 `prepareCall`）：
-   *
-   * ```
-   * 候选：buddy x0.29（临期 100，最早） / codearts x0.03（临期 900）
-   * 选择器显示："DeepSeek V4.1 Flash · x0.03"   <-- 让用户以为会挑便宜的
-   * 实际发往  ：["buddy"]                         <-- 实际挑的是最贵的
-   * ```
-   *
-   * ⇒ 直接写 `x0.03` 会**误导用户**，与本 PR 自己在 `types.ts` 立下的判据
-   *（「往静态名里写死倍率就是编造」）同型：显示的价与实际会用的价不符。
-   *
-   * ⚠️ 修法**不是**「按临期最早那档取最便宜候选」：`CandidateEntry` 里**没有**
-   * `expiry`（临期是运行期由 `expiryProbe` 折算的，见 `aggregate-expiry.ts`），
-   * 而本方法被 `listModels` / `listAllModels` 调用、**契约要求同步**
-   *（`ModelCatalogSource` 的注释）⇒ 这里根本拿不到临期档。若为它改成异步或
-   * 触发一轮余额查询，代价远大于收益（选择器渲染路径不能打网络）。
-   * ⇒ 采用**如实表达下界**的口径：`最低 x0.03` 的语义是「这个虚拟模型下最便宜的
-   * 可路由候选」，它**不声称**本次会选它 —— 用户据此仍能判断「值不值得选这个
-   * 模型」，且不会被误导成「一定会用 0.03」。
-   *
-   * ⚠️ **不显示「区间」**（如 `x0.03–x0.29`）：那会变成最长行，而选择器是窄菜单
-   *（与 `buddy-adapter.ts` 的「不写 `（促销 …）`」同一取舍）。
-   *
-   * ## 三条不显示倍率的规则（都是既有约定）
-   *
-   * 1. **全部候选都无标注**（`Infinity`）⇒ 不加后缀。直接拼会渲染出
-   *    `xInfinity`，那是明显的渲染缺陷（`aggregate-panel-logic.js` 同款判据）。
-   * 2. **`0` 显示「免费」**（本仓库既有口径，见 `candidateRowLabel`）。
-   * 3. **解析不出就不猜**：宁可没有倍率，也不编一个（`buddy.ts` 同款理由：
-   *    编造倍率比不显示更糟）。
-   *
-   * ⚠️ 只用于 `listModels` / `listAllModels`（选择器与设置页「显示列表」）。
-   * **不得**用于 `resolveModel` / `describeCatalog` —— 见 {@link nameOf} 的注释。
-   */
-  /**
-   * 虚拟模型在选择器里的**倍率徽标**（issue #100，维护者拍板的那一条）。
-   *
-   * ## 为什么倍率从 `name` 挪到 `badge`
-   *
-   * 原实现把倍率拼进展示名（`GLM-5.3 · 最低 x0.045`），维护者在 issue #100 里
-   * 逐字写「**这是本提案里最该做的一条**」：模型名应当只承担**身份**，倍率是
-   * 另一维信息 —— 拼在一起既让名字不可选（用户搜不到纯模型名），又让同一模型
-   * 在不同渠道组合下改名。
-   *
-   * ⚠️ 但**不能**直接把倍率丢掉（维护者同句：「去掉之后要另开一条通路显示倍率，
-   * 否则是信息丢失」）⇒ 走宿主 `LlmModelInfo.badge`（`dsh-llm` 0.2.2 起的通道，
-   * 本仓 `agnescode-product.ts` 也记过「选择器只有 description / badge 两条通道」）。
-   *
-   * ⚠️ 措辞**必须带「最低」**：见下面 `best` 的判据注释 —— 它是**下界**，
-   * 不是「本次就用这个价」。这条语义原本锁在用例里，现在锁在 badge 上。
-   */
-  private pickerBadgeOf(model: VirtualModel): LlmModelBadge | undefined {
-    // ⚠️ 降级集合**算一次**（`rejectedFor` 含 D4 的 id 漂移降级，逐候选重算纯属浪费）。
-    const rejected = this.rejectedFor(model)
-    const prices = model.candidates
-      // ⚠️ 只取**当前参与轮换**的候选（`gateOf(...) === 'allowed'`）—— 判据已从
-      //    「已接入折算」升级为完整三态（用户 2026-10-15）：未接入渠道的候选**未手工打开时**
-      //    永远不会被路由到，把它的价格显示出来等于替一个用不上的候选报价；而**手工打开的**
-      //    未接入候选**真的会参与**（赋 `NEVER`），它的价格该算进去。
-      //
-      // ⚠️ 若这里保留「已接入」判据：用户手工打开一个更便宜的未接入候选后，选择器里的
-      //    「最低 x0.03」会**说谎** —— 正是本方法头警告的那类误导。
-      //
-      // ⚠️ `gateOf` 是同步、零网络的（只读注入的三张表）⇒ 本方法「同步 + 零网络」的
-      //    契约不变（`listModels` / `listAllModels` 的渲染路径不能打网络）。
-      .filter((candidate) => this.gateOf(model.key, candidate.provider, candidate.realId, rejected) === 'allowed')
-      .map((candidate) => candidate.price)
-      .filter((price) => Number.isFinite(price))
-    if (prices.length === 0) return undefined
-    const best = Math.min(...prices)
-    // ⚠️ 「最低」二字不可省：见方法头那段实测 —— 省掉会让用户以为本次就用这个价。
-    return { text: `最低 ${best === 0 ? '免费' : `x${best}`}`, tone: 'neutral' }
-  }
-
 
   /**
    * 解析一个虚拟模型 —— **目录已有就用它；目录为空时立刻回保守元数据、绝不等待**。

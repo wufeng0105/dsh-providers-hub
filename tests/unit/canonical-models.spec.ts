@@ -272,8 +272,10 @@ describe('canonicalKeyFor：主通道 + 补丁', () => {
   it('name 通道（qoder）：id 是代号时用展示名', () => {
     expect(canonicalKeyFor('qoder', 'gfmodel', 'GLM-5.3-Flash'))
       .toEqual({ key: 'glm-5-3-flash', via: 'name' })
+    // ⚠️ 2026-12-14 起 `dfmodel` 走补丁归入 V4.1 Flash 主键（用户口径：V4.1 系
+    // 统一一行），不再经 name 通道落成孤立的 `deepseek-flash` 键。
     expect(canonicalKeyFor('qodercn', 'dfmodel', 'DeepSeek-Flash'))
-      .toEqual({ key: 'deepseek-flash', via: 'name' })
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
   })
 
   it('raccoon：id 剥 `sn-` 后与展示名一致', () => {
@@ -670,5 +672,134 @@ describe('deepseek 的日期快照后缀（-1017 / -0813）：归到对应无后
       .toBe('deepseek-v4-1-flash-sg')
     expect(canonicalKeyFor('workbuddy', 'deepseek-v4.1-flash', 'Deepseek-V4.1-Flash')?.key)
       .toBe('deepseek-v4-1-flash')
+  })
+})
+
+describe('deepseek-flash 家族 → V4.1 Flash（baizhi / monkeycode 两站 / qurwork）', () => {
+  /**
+   * 依据（不是凭名字猜的）：
+   * - `aggregate-adapter.ts` 的拒绝降级注释与 lobsterai 的补丁注释都明文记录：
+   *   远端专有 id `deepseek-flash` 即**真 V4.1 Flash**（远端可用时下发它，
+   *   兜底表才用更旧的 `deepseek-v4-flash`）。lobsterai 早已登记此条。
+   * - 用户 2026-12 确认：baizhi / monkeycode（两站）/ qurwork 的
+   *   `deepseek-flash` 同为 V4.1 Flash，且写法带杠与不带杠两种（`deepseekflash`）。
+   *
+   * ⚠️ 漏登记的症状是静默的：该家自成一个孤立虚拟模型，聚合的
+   * 「DeepSeek V4.1 Flash」轮换列表里永远看不到它，零报错零日志。
+   */
+  for (const provider of ['baizhi', 'monkeycode', 'monkeycodeintl', 'qurwork'] as const) {
+    it(`★ ${provider} 的 \`deepseek-flash\` 归到 \`deepseek-v4-1-flash\`（必须逐家登记）`, () => {
+      // ⚠️ 逐家断言（不能 it.each 共享期望后只登记一家）：只登记其中一家的漏改不会变红
+      //    —— 本仓库已复发过同型（autoclawintl / magicrewintl 的教训）。
+      expect(canonicalKeyFor(provider, 'deepseek-flash', 'DeepSeek Flash'))
+        .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    })
+
+    it(`★ ${provider} 的不带杠写法 \`deepseekflash\` 同样归并`, () => {
+      expect(canonicalKeyFor(provider, 'deepseekflash', 'DeepSeek Flash'))
+        .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    })
+
+    it(`⚠️ ${provider} 的 \`deepseek-v4-flash\`（更旧的型号）**不**被顺带吸进`, () => {
+      // normalizeModelKey 只转点号不删字段 ⇒ v4-flash 的键恒 ≠ deepseek-flash 的键。
+      expect(canonicalKeyFor(provider, 'deepseek-v4-flash', 'DeepSeek V4 Flash')?.key)
+        .toBe('deepseek-v4-flash')
+    })
+  }
+
+  it('★ 带额度前缀的 id 经归一化兜底同样命中补丁（monkeycode 的计费档）', () => {
+    // monkeycode 的 basic / pro 条目是同一模型的三种计费档（`monkeycode-basic/deepseek-flash`…），
+    // 补丁查找的第二口径（归一化后比对）让它们与裸 id 命中同一键。
+    expect(canonicalKeyFor('monkeycode', 'monkeycode-basic/deepseek-flash', 'DeepSeek Flash（basic 额度）'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    expect(canonicalKeyFor('monkeycode', 'monkeycode-pro/deepseek-flash', 'DeepSeek Flash（pro 额度）'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+  })
+})
+
+describe('qiniu 的日期快照后缀（-1017）与 AStudio 的内部代号', () => {
+  it('★ qiniu 的 `deepseek/deepseek-v4.1-flash-1017` 归到 `deepseek-v4-1-flash`', () => {
+    // `qiniu-product.ts` 的窗口表明文登记该 id（在服务）；与 codearts / modelscope
+    // 的 `-1017` 同因同形，不并则七牛自成一个孤立虚拟模型。
+    const got = canonicalKeyFor('qiniu', 'deepseek/deepseek-v4.1-flash-1017', 'DeepSeek V4.1 Flash')
+    expect(got).toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    // 剥命名空间后的归一化兜底同样命中（上游换书写形态不静默退回）
+    expect(canonicalKeyFor('qiniu', 'deepseek-v4.1-flash-1017', 'x'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+  })
+
+  it('★ astudio 的内部代号 `xdeepseek-flash-in` 归到 `deepseek-v4-1-flash`', () => {
+    // `astudio-product.ts` 的注释逐字记录：clientType:21 + studioVersion:3.6.4 时
+    // 目录多出 `xdeepseek-flash-in` = DeepSeek-V4.1-Flash。
+    expect(canonicalKeyFor('astudio', 'xdeepseek-flash-in', 'xdeepseek-flash-in'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    // 同渠道另一条 DeepSeek（V4 Pro）**不**归 V4.1 Flash —— 防补丁写成通配。
+    // ⚠️ `xopdeepseekv4pro0813` 没有登记（它是 astudio 独有的内部代号，没有跨渠道
+    //    归并需求），未登记 ⇒ 回退 id 通道的裸键，**不是** V4.1 Flash 的键。
+    expect(canonicalKeyFor('astudio', 'xopdeepseekv4pro0813', 'DeepSeek-V4-Pro')?.key)
+      .toBe('xopdeepseekv4pro0813')
+  })
+})
+
+describe('qoder 系的 DeepSeek-Flash 与 raccoon 的 -1017 快照（用户 2026-12 口径：V4.1 系统一一行）', () => {
+  it('★ qoder / qodercn 的 `dfmodel`（DeepSeek-Flash）归到 V4.1 Flash 主键', () => {
+    // 依据：providers-qoder.md 明文记录 dfmodel 展示名 DeepSeek-Flash（已免费）；
+    // 用户 2026-12 确认它是 V4.1 系。name 通道只能归出孤立的 deepseek-flash，
+    // 到不了主键 ⇒ 必须补丁。
+    expect(canonicalKeyFor('qoder', 'dfmodel', 'DeepSeek-Flash'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    expect(canonicalKeyFor('qodercn', 'dfmodel', 'DeepSeek-Flash'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    // 同表 `dmodel`（DeepSeek-V4-Pro）不受影响 —— V4 Pro 是另一代，保持独立。
+    expect(canonicalKeyFor('qoder', 'dmodel', 'DeepSeek-V4-Pro')?.key)
+      .toBe('deepseek-v4-pro')
+  })
+
+  it('★ raccoon 的 `sn-deepseek-v4-1-flash-1017` 归到主键（旧 id 天然命中）', () => {
+    // 2026-11-17 上游换的当前 id ⇒ 补丁归主键。
+    expect(canonicalKeyFor('raccoon', 'sn-deepseek-v4-1-flash-1017', 'DeepSeek-V4.1-Flash-1017 · x0.25'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    // 存量兼容条目（旧 id）：剥 `sn-` 后就是主键本身，走 id 通道天然命中。
+    expect(canonicalKeyFor('raccoon', 'sn-deepseek-v4-1-flash', 'DeepSeek-V4.1-Flash · x0.25'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'id' })
+  })
+
+  it('★ 全部 V4.1 Flash 变体收敛到同一个键（跨渠道一行）', () => {
+    // 用户口径：暴露出来的 DeepSeek（含没加载到的）都叫 DeepSeek V4.1 Flash。
+    // 任何一家给出任何一种写法，都应命中同一个规范键。
+    const keys = [
+      canonicalKeyFor('buddy', 'deepseek-v4.1-flash', 'Deepseek-V4.1-Flash'),
+      canonicalKeyFor('codearts', 'deepseek-v4.1-flash-1017', 'x'),
+      canonicalKeyFor('modelscope', 'deepseek-ai/DeepSeek-V4.1-Flash-1017', 'x'),
+      canonicalKeyFor('qiniu', 'deepseek/deepseek-v4.1-flash-1017', 'x'),
+      // loomy 远端 id 是 `DeepSeek-V4.1-Flash`（无快照后缀，loomy-product.ts:360 实录）
+      // ⇒ 归一化（点号转连字符）天然命中主键，无需补丁。
+      canonicalKeyFor('loomy', 'DeepSeek-V4.1-Flash', 'DeepSeek V4.1 Flash · x2.0'),
+      canonicalKeyFor('raccoon', 'sn-deepseek-v4-1-flash-1017', 'x'),
+      canonicalKeyFor('baizhi', 'deepseek-flash', 'x'),
+      canonicalKeyFor('monkeycode', 'monkeycode-basic/deepseek-flash', 'x'),
+      canonicalKeyFor('qurwork', 'deepseek-flash', 'x'),
+      canonicalKeyFor('qoder', 'dfmodel', 'DeepSeek-Flash'),
+      canonicalKeyFor('astudio', 'xdeepseek-flash-in', 'x'),
+      canonicalKeyFor('doubao', 'person-deepseek-v4-1-flash-261017', 'x'),
+      canonicalKeyFor('marvis', 'deepseek-v4-pro-external', 'DeepSeek V4.1 Flash'),
+    ].map((g) => g?.key)
+    for (const key of keys) {
+      expect(key, '所有 V4.1 Flash 变体必须命中同一个键').toBe('deepseek-v4-1-flash')
+    }
+  })
+})
+
+describe('未登记展示名的规范键补齐（MiniMax-M4 / Codely-Core）', () => {
+  it('★ `minimax-m4` 有正式展示名（不显示裸键）', () => {
+    // qurwork 静态目录明文 `MiniMax-M4`；未登记时聚合选择器里显示裸键
+    // `minimax-m4`，与同表 `MiniMax-M3` 的写法不一致。
+    expect(canonicalDisplayName('minimax-m4')).toBe('MiniMax-M4')
+  })
+
+  it('★ `codely-core` 有正式展示名（不显示裸键）', () => {
+    // codely 的兜底表里 name 就是 id 原样（渠道不下发展示名）⇒ 键即裸键。
+    // 登记为首字母大写，与 MiniMax-M4 / GLM-5.3-Flash 同一书写风格。
+    expect(canonicalDisplayName('codely-core')).toBe('Codely-Core')
   })
 })
