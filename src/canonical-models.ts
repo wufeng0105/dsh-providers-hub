@@ -234,9 +234,9 @@ const TODAY_CANONICAL_OVERRIDES: Readonly<Record<string, string>> = Object.freez
  * - `aggregate-adapter.ts` 的拒绝降级注释与 `lobsterai-product.ts` 已明确记录：
  *   远端专有 id `deepseek-flash` 即**真 V4.1 Flash**（远端可用时下发它，兜底表才
  *   用更旧的 `deepseek-v4-flash`）。lobsterai 早已登记此条。
- * - 用户 2026-12 确认：baizhi / monkeycode（国内、国际两站）/ qurwork 的
- *   `deepseek-flash` 同为 V4.1 Flash，且**写法带杠与不带杠两种**（`deepseek-flash`
- *   与 `deepseekflash`），两种都归并。
+ * - 用户 2026-12 确认：baizhi / monkeycode（国内、国际两站）/ qurwork / MiniMax
+ *   两站的 `deepseek-flash`（含 `DeepSeek-Flash` 这种大小写形态）同为 V4.1 Flash，
+ *   且**写法带杠与不带杠两种**（`deepseek-flash` 与 `deepseekflash`），两种都归并。
  *
  * ## ⚠️ 只并入 V4.1 Flash，不会误吸更旧的型号
  *
@@ -318,23 +318,6 @@ const LOOMY_DATE_SUFFIX_OVERRIDES: Readonly<Record<string, string>> = Object.fre
 })
 
 /**
- * **MiniMax 两站的 `DeepSeek-Flash`** —— 用户确认是 V4.1 系，归入主键。
- *
- * ## 依据
- *
- * - 用户实例的远端目录缓存（`minimax.json` / `minimaxintl.json`，2026-12-14 实取）
- *   都明文下发 `DeepSeek-Flash`（展示名同），且两渠道**已开启** ⇒ 不登记就各自
- *   落独立键 `deepseek-flash`，聚合选择器里多出一行「DeepSeek Flash」。
- * - 用户 2026-12 确认：MiniMax 的「DeepSeek-Flash」是 V4.1 系。
- *
- * ⚠️ 两站共用同一份常量，避免「加一条只改一处」的漏并（与 Magicrew / AutoClaw 两站
- * 的既有教训同型）。
- */
-const MINIMAX_DEEPSEEK_FLASH_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
-  'deepseek-flash': 'deepseek-v4-1-flash',
-})
-
-/**
  * 豆包（`doubao`）的规范键补丁。
  * 豆包远端 / 兜底目录使用的是数字代号与 `person-*-YYYYMMDD` 前后缀 id，
  * 这里显式归入跨渠道既有的规范键，避免拆成孤立虚拟模型。
@@ -387,9 +370,8 @@ export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string
       // （tests/unit/lobsterai-adapter.spec.ts 的远端桩即此形态）。
       'deepseek-flash': 'deepseek-v4-1-flash',
     }),
-    // ⚠️ qoder / qodercn 的 dfmodel 是否属于 V4.1 **尚未实测确认**
-    //（其展示名不带版本号）。在确认前**故意不登记** —— 它会经 name 通道归成
-    // `deepseek-flash`，单独成一个虚拟模型。登记它请先跑实发验证。
+    // ⚠️ qoder / qodercn 的 dfmodel 归并登记在**本表末尾**（与 DeepSeek V4.1 家族
+    //    同一条主行），见 `QODER_DFMODEL_CANONICAL_OVERRIDES` 的注释与依据。
     /**
      * ⚠️⚠️ **accio**（用户要求它进聚合的轮换候选表，2026-10-13）。
      *
@@ -597,10 +579,16 @@ export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string
     loomy: LOOMY_DATE_SUFFIX_OVERRIDES,
     /**
      * **MiniMax 两站的 `DeepSeek-Flash`** —— 用户确认是 V4.1 系，归入主键。
-     * 依据见 `MINIMAX_DEEPSEEK_FLASH_OVERRIDES` 的注释。
+     *
+     * 依据：用户实例的远端目录缓存（`minimax.json` / `minimaxintl.json`，
+     * 2026-12-14 实取）都明文下发 `DeepSeek-Flash`，且两渠道**已开启** ⇒
+     * 不登记就各自落独立键 `deepseek-flash`，选择器里多出一行「DeepSeek Flash」。
+     *
+     * ⚠️ **复用同一份常量**（不另建子集）：映射与 DeepSeek Flash 家族完全一致，
+     * 复制一份必然漂移（与 Magicrew / AutoClaw 两站的既有教训同型）。
      */
-    minimax: MINIMAX_DEEPSEEK_FLASH_OVERRIDES,
-    minimaxintl: MINIMAX_DEEPSEEK_FLASH_OVERRIDES,
+    minimax: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
+    minimaxintl: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
     /**
      * **七牛云（qiniu）的日期快照后缀**（`deepseek-v4.1-flash-1017`）。
      *
