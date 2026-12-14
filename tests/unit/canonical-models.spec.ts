@@ -833,7 +833,7 @@ describe('loomy / MiniMax 两站的 V4.1 Flash 归并（2026-12-14 用户实例�
   })
 })
 
-describe('未登记展示名的规范键补齐（MiniMax-M4 / Codely-Core）', () => {
+describe('未登记展示名的规范键补齐（MiniMax-M4 / Codely 一族）', () => {
   it('★ `minimax-m4` 有正式展示名（不显示裸键）', () => {
     // qurwork 静态目录明文 `MiniMax-M4`；未登记时聚合选择器里显示裸键
     // `minimax-m4`，与同表 `MiniMax-M3` 的写法不一致。
@@ -844,5 +844,19 @@ describe('未登记展示名的规范键补齐（MiniMax-M4 / Codely-Core）', (
     // codely 的兜底表里 name 就是 id 原样（渠道不下发展示名）⇒ 键即裸键。
     // 登记为首字母大写，与 MiniMax-M4 / GLM-5.3-Flash 同一书写风格。
     expect(canonicalDisplayName('codely-core')).toBe('Codely-Core')
+  })
+
+  it('★ Codely 一族全部有正式展示名（不许只补一个、其余仍是裸键）', () => {
+    // 用户 2026-12 提问带出来的不一致：只登记 core 会让选择器里
+    // 「Codely-Core」夹在四个小写裸键中间。五个必须同风格。
+    for (const [key, expected] of [
+      ['codely-core', 'Codely-Core'],
+      ['codely-basic', 'Codely-Basic'],
+      ['codely-flash', 'Codely-Flash'],
+      ['codely-air', 'Codely-Air'],
+      ['codely-vl', 'Codely-VL'],
+    ] as const) {
+      expect(canonicalDisplayName(key), `${key} 的展示名`).toBe(expected)
+    }
   })
 })

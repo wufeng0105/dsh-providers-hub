@@ -774,11 +774,17 @@ const CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   'kimi-k3-1-pro-highspeed': 'Kimi-K3.1-Pro-Highspeed',
   'mimo-v2-6-pro': 'MiMo-V2.6-Pro',
   'mimo-v2-6-flash': 'MiMo-V2.6-Flash',
-  // ⚠️ Codely-Core：codely 兜底表的 `name` 就是 id 原样（渠道不下发展示名）⇒
-  //    键即裸键。登记为首字母大写，与 MiniMax-M4 / GLM-5.3-Flash 同一书写风格。
-  //    它是 Codely 自有的规格模型（Unity 团结引擎），不属于 DeepSeek / GLM /
-  //    MiniMax 任何一族，故单独一条，不做任何跨渠道合并。
+  // ⚠️ Codely 一族的展示名：codely 兜底表的 `name` 就是 id 原样（渠道不下发展示名）
+  //    ⇒ 未登记时选择器里显示全小写裸键。登记为首字母大写，与 MiniMax-M4 /
+  //    GLM-5.3-Flash 同一书写风格。
+  //    它们是 Codely 自有的规格模型（Unity 团结引擎），不属于 DeepSeek / GLM /
+  //    MiniMax 任何一族，故各自一条，**不做任何跨渠道合并**（也不与其他渠道同模型
+  //    混在一行 —— 这些 id 没有任何一家别处下发）。
   'codely-core': 'Codely-Core',
+  'codely-basic': 'Codely-Basic',
+  'codely-flash': 'Codely-Flash',
+  'codely-air': 'Codely-Air',
+  'codely-vl': 'Codely-VL',
 })
 
 /** 规范键 → 展示名；未登记的回退为键本身（不编造）。 */
