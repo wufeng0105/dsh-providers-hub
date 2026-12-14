@@ -767,18 +767,61 @@ describe('qoder 系的 DeepSeek-Flash 与 raccoon 的 -1017 快照（用户 2026
   it('★ 全部 V4.1 Flash 变体收敛到同一个键（跨渠道一行）', () => {
     // 用户口径：暴露出来的 DeepSeek（含没加载到的）都叫 DeepSeek V4.1 Flash。
     // 任何一家给出任何一种写法，都应命中同一个规范键。
+    // （完整清单见下方「用户暴露渠道的完整清单」那条 —— 覆盖 loomy -1017 与
+    //   MiniMax 两站的 DeepSeek-Flash，此处不重复。）
     const keys = [
       canonicalKeyFor('buddy', 'deepseek-v4.1-flash', 'Deepseek-V4.1-Flash'),
       canonicalKeyFor('codearts', 'deepseek-v4.1-flash-1017', 'x'),
       canonicalKeyFor('modelscope', 'deepseek-ai/DeepSeek-V4.1-Flash-1017', 'x'),
       canonicalKeyFor('qiniu', 'deepseek/deepseek-v4.1-flash-1017', 'x'),
-      // loomy 远端 id 是 `DeepSeek-V4.1-Flash`（无快照后缀，loomy-product.ts:360 实录）
-      // ⇒ 归一化（点号转连字符）天然命中主键，无需补丁。
-      canonicalKeyFor('loomy', 'DeepSeek-V4.1-Flash', 'DeepSeek V4.1 Flash · x2.0'),
       canonicalKeyFor('raccoon', 'sn-deepseek-v4-1-flash-1017', 'x'),
       canonicalKeyFor('baizhi', 'deepseek-flash', 'x'),
       canonicalKeyFor('monkeycode', 'monkeycode-basic/deepseek-flash', 'x'),
       canonicalKeyFor('qurwork', 'deepseek-flash', 'x'),
+      canonicalKeyFor('qoder', 'dfmodel', 'DeepSeek-Flash'),
+      canonicalKeyFor('astudio', 'xdeepseek-flash-in', 'x'),
+      canonicalKeyFor('doubao', 'person-deepseek-v4-1-flash-261017', 'x'),
+      canonicalKeyFor('marvis', 'deepseek-v4-pro-external', 'DeepSeek V4.1 Flash'),
+    ].map((g) => g?.key)
+    for (const key of keys) {
+      expect(key, '所有 V4.1 Flash 变体必须命中同一个键').toBe('deepseek-v4-1-flash')
+    }
+  })
+})
+
+describe('loomy / MiniMax 两站的 V4.1 Flash 归并（2026-12-14 用户实例实取补登）', () => {
+  it('★ loomy 的 `deepseek-v4.1-flash-1017` 归到主键（点号形态补丁）', () => {
+    // 用户远端目录缓存明文下发该 id（展示名 `DeepSeek V4.1 Flash 1017`）；
+    // 补丁键写点号形态，经归一化第二口径命中。
+    expect(canonicalKeyFor('loomy', 'deepseek-v4.1-flash-1017', 'DeepSeek V4.1 Flash 1017'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+  })
+
+  it('★ MiniMax 两站的 `DeepSeek-Flash` 归到主键（用户确认是 V4.1 系）', () => {
+    // 用户实例两渠道已开启，远端目录明文下发 `DeepSeek-Flash`；
+    // 不登记 ⇒ 聚合选择器多出一行「DeepSeek Flash」。
+    expect(canonicalKeyFor('minimax', 'DeepSeek-Flash', 'DeepSeek-Flash'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+    expect(canonicalKeyFor('minimaxintl', 'DeepSeek-Flash', 'DeepSeek-Flash'))
+      .toEqual({ key: 'deepseek-v4-1-flash', via: 'patch' })
+  })
+
+  it('★ 全部 V4.1 Flash 变体收敛到同一个键（用户暴露渠道的完整清单）', () => {
+    // 按用户 2026-12-14 的截图实测暴露的渠道逐个断言（漏登记 = 选择器多一行，零报错）。
+    const keys = [
+      canonicalKeyFor('buddy', 'deepseek-v4.1-flash', 'Deepseek-V4.1-Flash'),
+      canonicalKeyFor('trae', 'deepseek-v4.1-flash', 'DeepSeek-V4.1-Flash'),
+      canonicalKeyFor('accio', 'deepseek-v4-1-flash', 'DeepSeek V4.1 Flash · x0.045'),
+      canonicalKeyFor('codearts', 'deepseek-v4.1-flash-1017', 'x'),
+      canonicalKeyFor('modelscope', 'deepseek-ai/DeepSeek-V4.1-Flash-1017', 'x'),
+      canonicalKeyFor('qiniu', 'deepseek/deepseek-v4.1-flash-1017', 'x'),
+      canonicalKeyFor('loomy', 'deepseek-v4.1-flash-1017', 'DeepSeek V4.1 Flash 1017'),
+      canonicalKeyFor('raccoon', 'sn-deepseek-v4-1-flash-1017', 'x'),
+      canonicalKeyFor('baizhi', 'deepseek-flash', 'x'),
+      canonicalKeyFor('monkeycode', 'monkeycode-basic/deepseek-flash', 'x'),
+      canonicalKeyFor('qurwork', 'deepseek-flash', 'x'),
+      canonicalKeyFor('minimax', 'DeepSeek-Flash', 'x'),
+      canonicalKeyFor('minimaxintl', 'DeepSeek-Flash', 'x'),
       canonicalKeyFor('qoder', 'dfmodel', 'DeepSeek-Flash'),
       canonicalKeyFor('astudio', 'xdeepseek-flash-in', 'x'),
       canonicalKeyFor('doubao', 'person-deepseek-v4-1-flash-261017', 'x'),

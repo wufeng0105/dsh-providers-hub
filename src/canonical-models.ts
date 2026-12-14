@@ -299,6 +299,42 @@ const RACCOON_DATE_SUFFIX_OVERRIDES: Readonly<Record<string, string>> = Object.f
 })
 
 /**
+ * **loomy 的日期快照后缀**（`deepseek-v4.1-flash-1017`）→ V4.1 Flash 主键。
+ *
+ * ## 依据
+ *
+ * 用户实例的 loomy 远端目录缓存（`~/.dsh/jet-hub/cache/model-catalog/loomy.json`，
+ * 2026-12-14 实取）明文下发 `deepseek-v4.1-flash-1017`（展示名 `DeepSeek V4.1 Flash
+ * 1017`）—— 静态兜底表里没有这条，但**远端在发**，不登记就自成一个孤立虚拟模型
+ * （聚合选择器里多出一行 `deepseek-v4-1-flash-1017`）。与 codearts / modelscope /
+ * qiniu / raccoon 的 `-1017` 同因同形，归入主键。
+ *
+ * ⚠️ 补丁键写**点号形态**（`deepseek-v4.1-flash-1017`）：补丁查找的第二口径是
+ * `normalizeModelKey(patchId) === idKey`，点号会归一化成连字符后命中，
+ * 与 loomy 远端下发的原始书写保持一致（与 qiniu / codearts 同款写法）。
+ */
+const LOOMY_DATE_SUFFIX_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
+  'deepseek-v4.1-flash-1017': 'deepseek-v4-1-flash',
+})
+
+/**
+ * **MiniMax 两站的 `DeepSeek-Flash`** —— 用户确认是 V4.1 系，归入主键。
+ *
+ * ## 依据
+ *
+ * - 用户实例的远端目录缓存（`minimax.json` / `minimaxintl.json`，2026-12-14 实取）
+ *   都明文下发 `DeepSeek-Flash`（展示名同），且两渠道**已开启** ⇒ 不登记就各自
+ *   落独立键 `deepseek-flash`，聚合选择器里多出一行「DeepSeek Flash」。
+ * - 用户 2026-12 确认：MiniMax 的「DeepSeek-Flash」是 V4.1 系。
+ *
+ * ⚠️ 两站共用同一份常量，避免「加一条只改一处」的漏并（与 Magicrew / AutoClaw 两站
+ * 的既有教训同型）。
+ */
+const MINIMAX_DEEPSEEK_FLASH_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
+  'deepseek-flash': 'deepseek-v4-1-flash',
+})
+
+/**
  * 豆包（`doubao`）的规范键补丁。
  * 豆包远端 / 兜底目录使用的是数字代号与 `person-*-YYYYMMDD` 前后缀 id，
  * 这里显式归入跨渠道既有的规范键，避免拆成孤立虚拟模型。
@@ -554,6 +590,17 @@ export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string
      * 依据见 `RACCOON_DATE_SUFFIX_OVERRIDES` 的注释。
      */
     raccoon: RACCOON_DATE_SUFFIX_OVERRIDES,
+    /**
+     * **loomy 的日期快照后缀**（`deepseek-v4.1-flash-1017`）—— 归入主键。
+     * 依据见 `LOOMY_DATE_SUFFIX_OVERRIDES` 的注释（用户远端目录缓存 2026-12-14 实取）。
+     */
+    loomy: LOOMY_DATE_SUFFIX_OVERRIDES,
+    /**
+     * **MiniMax 两站的 `DeepSeek-Flash`** —— 用户确认是 V4.1 系，归入主键。
+     * 依据见 `MINIMAX_DEEPSEEK_FLASH_OVERRIDES` 的注释。
+     */
+    minimax: MINIMAX_DEEPSEEK_FLASH_OVERRIDES,
+    minimaxintl: MINIMAX_DEEPSEEK_FLASH_OVERRIDES,
     /**
      * **七牛云（qiniu）的日期快照后缀**（`deepseek-v4.1-flash-1017`）。
      *
