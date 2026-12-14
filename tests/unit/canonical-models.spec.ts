@@ -840,6 +840,20 @@ describe('未登记展示名的规范键补齐（MiniMax-M4 / Codely 一族）',
     expect(canonicalDisplayName('minimax-m4')).toBe('MiniMax-M4')
   })
 
+  it('★ `minimax-m4-highspeed` 有正式展示名，且**不**被并进 `minimax-m4`', () => {
+    // Trae 同时下发 `minimax-m4`（x0.37）与 `minimax-m4-highspeed`（x0.75）——
+    // 两条独立条目、不同价，合并会让用户选「MiniMax-M4」时被路由到更贵的那个
+    // 而界面看不出来。故：不归并（键保持独立），只补展示名。
+    expect(canonicalKeyFor('trae', 'minimax-m4-highspeed', 'MiniMax-M4-Highspeed · x0.75')?.key)
+      .toBe('minimax-m4-highspeed')
+    expect(canonicalKeyFor('trae', 'minimax-m4', 'MiniMax-M4 · x0.37')?.key)
+      .toBe('minimax-m4')
+    expect(canonicalDisplayName('minimax-m4-highspeed')).toBe('MiniMax-M4-Highspeed')
+    // 两个键必须不同 —— 防止将来有人「顺手」把它并进 m4。
+    expect(canonicalDisplayName('minimax-m4-highspeed'))
+      .not.toBe(canonicalDisplayName('minimax-m4'))
+  })
+
   it('★ `codely-core` 有正式展示名（不显示裸键）', () => {
     // codely 的兜底表里 name 就是 id 原样（渠道不下发展示名）⇒ 键即裸键。
     // 登记为首字母大写，与 MiniMax-M4 / GLM-5.3-Flash 同一书写风格。
