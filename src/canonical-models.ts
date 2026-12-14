@@ -612,6 +612,21 @@ export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string
     astudio: Object.freeze({
       'xdeepseek-flash-in': 'deepseek-v4-1-flash',
     }),
+    /**
+     * **Trae 的 `minimax-m4-highspeed` → `minimax-m4`**（用户 2026-12 确认：都是 MiniMax M4）。
+     *
+     * ⚠️ 只能**逐条**登记，**不得**写成「凡是带 `-highspeed` 就并掉」的通用规则：
+     * `-highspeed` 在别的型号上是**真独立型号、独立价格** —— 同表已有
+     * `MiniMax-M2.7-Highspeed`、`Kimi-K3.1-Pro-Highspeed` 各自成行。
+     * 通用规则会把它们错并进去（用户选中便宜的那个却被路由到高速版）。
+     *
+     * ⚠️ 合并的代价：聚合按临期+倍率排序，`minimax-m4` 这一行的候选里会同时有
+     * Trae 的 x0.37 与 x0.75 两条，**倍率升序**会把 x0.37 排在前面，但临期更早的
+     * x0.75 可能被优先路由 —— 用户口径是「都算同一个模型」，接受该代价。
+     */
+    trae: Object.freeze({
+      'minimax-m4-highspeed': 'minimax-m4',
+    }),
   })
 
 /**
@@ -762,11 +777,6 @@ const CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   //    显示裸键 `minimax-m4`，与同表 `MiniMax-M3` 的写法不一致、也认不出是哪个模型。
   //    写法取自上游官方模型名（qurwork 的 `name` 逐字一致），不是我们编的。
   'minimax-m4': 'MiniMax-M4',
-  // ⚠️ MiniMax-M4-Highspeed（Trae 独有的高速版，**不是** M4 本身）：
-  //    Trae 同时下发 `minimax-m4`（x0.37）与 `minimax-m4-highspeed`（x0.75），
-  //    是两条独立条目、不同价 ⇒ **不归并**，只补展示名（否则选择器里显示
-  //    全小写裸键 `minimax-m4-highspeed`）。写法与同表 `MiniMax-M2.7-highspeed` 一致。
-  'minimax-m4-highspeed': 'MiniMax-M4-Highspeed',
   'minimax-m2-7': 'MiniMax-M2.7',
   'minimax-m2-7-highspeed': 'MiniMax-M2.7-highspeed',
   'minimax-m3-1-flash': 'MiniMax-M3.1-Flash',

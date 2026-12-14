@@ -882,18 +882,28 @@ describe('未登记展示名的规范键补齐（MiniMax-M4 / Codely 一族）',
     expect(canonicalDisplayName('minimax-m4')).toBe('MiniMax-M4')
   })
 
-  it('★ `minimax-m4-highspeed` 有正式展示名，且**不**被并进 `minimax-m4`', () => {
+  it('★ `minimax-m4-highspeed` 并入 `minimax-m4`（用户确认：都是 MiniMax M4）', () => {
     // Trae 同时下发 `minimax-m4`（x0.37）与 `minimax-m4-highspeed`（x0.75）——
-    // 两条独立条目、不同价，合并会让用户选「MiniMax-M4」时被路由到更贵的那个
-    // 而界面看不出来。故：不归并（键保持独立），只补展示名。
-    expect(canonicalKeyFor('trae', 'minimax-m4-highspeed', 'MiniMax-M4-Highspeed · x0.75')?.key)
-      .toBe('minimax-m4-highspeed')
-    expect(canonicalKeyFor('trae', 'minimax-m4', 'MiniMax-M4 · x0.37')?.key)
-      .toBe('minimax-m4')
-    expect(canonicalDisplayName('minimax-m4-highspeed')).toBe('MiniMax-M4-Highspeed')
-    // 两个键必须不同 —— 防止将来有人「顺手」把它并进 m4。
-    expect(canonicalDisplayName('minimax-m4-highspeed'))
-      .not.toBe(canonicalDisplayName('minimax-m4'))
+    // 用户 2026-12 确认两者是同一个 MiniMax M4，要求合成一行。
+    expect(canonicalKeyFor('trae', 'minimax-m4-highspeed', 'MiniMax-M4-Highspeed · x0.75'))
+      .toEqual({ key: 'minimax-m4', via: 'patch' })
+    // 合并后 Trae 自己的 `minimax-m4` 仍走 id 通道命中同一个键。
+    expect(canonicalKeyFor('trae', 'minimax-m4', 'MiniMax-M4 · x0.37'))
+      .toEqual({ key: 'minimax-m4', via: 'id' })
+    expect(canonicalDisplayName('minimax-m4')).toBe('MiniMax-M4')
+  })
+
+  it('⚠️ 反向守卫：`-highspeed` **不得**做成通用规则（别的型号是真独立型号）', () => {
+    // 同表已有 MiniMax-M2.7-Highspeed / Kimi-K3.1-Pro-Highspeed，各有独立价格。
+    // 若把「带 -highspeed 就并掉」写成通用规则，这两条会被错并 ⇒ 用户选便宜的
+    // 那个却被路由到高速版。
+    expect(canonicalKeyFor('minimaxintl', 'MiniMax-M2.7-highspeed', 'MiniMax-M2.7-highspeed')?.key)
+      .toBe('minimax-m2-7-highspeed')
+    expect(canonicalKeyFor('trae', 'kimi-k3.1-pro-highspeed', 'Kimi-K3.1-Pro-Highspeed · x1.91')?.key)
+      .toBe('kimi-k3-1-pro-highspeed')
+    // 且它们与「非 highspeed 版」的键不同。
+    expect(canonicalKeyFor('minimaxintl', 'MiniMax-M2.7-highspeed', 'x')?.key)
+      .not.toBe(canonicalKeyFor('minimaxintl', 'MiniMax-M2.7', 'x')?.key)
   })
 
   it('★ `codely-core` 有正式展示名（不显示裸键）', () => {
