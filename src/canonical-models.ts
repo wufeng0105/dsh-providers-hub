@@ -685,6 +685,29 @@ export function canonicalKeyFor(
     return EXCLUDED_ALIASES.has(patched) ? undefined : { key: patched, via: 'patch' }
   }
 
+  // ⚠️⚠️ **DeepSeek V4.1 Flash 的日期快照后缀按规则识别，不逐条登记**（2026-12-14）。
+  //
+  // 起因（真实复发）：逐条登记 `-1017` 只撑了不到一个月 —— 实测 raccoon 在
+  // 2026-12-14 就把 id 从 `sn-deepseek-v4-1-flash-1017` 换成了
+  // `sn-deepseek-v4-1-flash-1214` ⇒ 补丁查不到 ⇒ 聚合选择器里又冒出一行
+  // 裸键 `deepseek-v4-1-flash-1214`。这类「按月换 build 后缀」的渠道会持续复发。
+  //
+  // ## ⚠️ 为什么这条规则**不是**模块头禁止的「通用剥 -NNNN」
+  //
+  // 模块头那条禁令针对的是**任意模型**的数字后缀（`Seed-2.1-Pro-0915`、
+  // `mistral-large-instruct-2407` 的数字是模型名本体）。本条只匹配
+  // **`deepseek-v4-1-flash-<4位数字>` 这一个精确前缀** —— 它必须先是
+  // `deepseek-v4-1-flash`（V4.1 Flash 主键）再挂 4 位日期码。
+  // 别的模型、别的数字写法一概不匹配（含 `deepseek-v4-flash-0731`，
+  // 那是 V4 Flash 一代，前缀不同）。
+  //
+  // ⚠️ 上面的逐条补丁**保留**：它们是实测取证记录（`via: 'patch'` 供面板标注），
+  // 且先于本条命中；本条只是「上游换了新后缀」时的兜底。
+  const dateSnapshotBase = idKey.replace(/^deepseek-v4-1-flash-\d{4}$/, 'deepseek-v4-1-flash')
+  if (dateSnapshotBase !== idKey && !EXCLUDED_ALIASES.has(dateSnapshotBase)) {
+    return { key: dateSnapshotBase, via: 'id' }
+  }
+
   const nameKey = normalizeNameKey(realName)
   // ⚠️ name 通道算出的键也要过排除集（理由见上方长注释）。
   const chosen = channelOf(provider) === 'name' && nameKey.length > 0 && nameKey !== idKey

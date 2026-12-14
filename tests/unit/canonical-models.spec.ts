@@ -833,6 +833,48 @@ describe('loomy / MiniMax 两站的 V4.1 Flash 归并（2026-12-14 用户实例�
   })
 })
 
+describe('DeepSeek V4.1 Flash 的日期快照后缀按规则识别（不逐条登记）', () => {
+  /**
+   * 真实复发（2026-12-14）：逐条登记 `-1017` 只撑了不到一个月 —— 实测 raccoon
+   * 把 id 从 `sn-deepseek-v4-1-flash-1017` 换成了 `sn-deepseek-v4-1-flash-1214`
+   * ⇒ 补丁查不到 ⇒ 聚合选择器里又冒出一行裸键。
+   */
+  it('★ 任意 4 位日期后缀都归到主键（不再逐条登记）', () => {
+    for (const suffix of ['1017', '1214', '0731', '0101', '9999']) {
+      expect(
+        canonicalKeyFor('raccoon', `sn-deepseek-v4-1-flash-${suffix}`, 'x')?.key,
+        `后缀 ${suffix} 必须归主键`,
+      ).toBe('deepseek-v4-1-flash')
+    }
+  })
+
+  it('⚠️ 规则只认 `deepseek-v4-1-flash-<4位数字>` 这一个精确前缀', () => {
+    // 模块头禁止「通用剥 -NNNN」：别的模型的数字是模型名本体，剥了就错并。
+    // V4 Flash 一代（前缀不同）必须保持独立。
+    expect(canonicalKeyFor('loomy', 'deepseek-v4-flash-0731', 'DeepSeek V4 Flash 0731')?.key)
+      .toBe('deepseek-v4-flash-0731')
+    // V4 Pro 的快照后缀**不在规则内**（上游确有 -0813，由补丁单独登记）。
+    expect(canonicalKeyFor('modelscope', 'deepseek-ai/DeepSeek-V4-Pro-0813', 'x')?.key)
+      .toBe('deepseek-v4-pro')
+    // 非 4 位的数字不匹配规则。
+    expect(canonicalKeyFor('buddy', 'deepseek-v4-1-flash-10170', 'x')?.key)
+      .toBe('deepseek-v4-1-flash-10170')
+    // 前面多一段的也不匹配（前缀必须精确）。
+    expect(canonicalKeyFor('buddy', 'my-deepseek-v4-1-flash-1017', 'x')?.key)
+      .toBe('my-deepseek-v4-1-flash-1017')
+  })
+
+  it('★ V4 Flash / V4 Pro 保持独立（用户口径：这两个不动）', () => {
+    expect(canonicalKeyFor('buddy', 'deepseek-v4-flash', 'Deepseek-V4-Flash · x0.17')?.key)
+      .toBe('deepseek-v4-flash')
+    expect(canonicalKeyFor('buddy', 'deepseek-v4-pro', 'DeepSeek-V4-Pro · x0.51')?.key)
+      .toBe('deepseek-v4-pro')
+    // 且它们的展示名与 V4.1 Flash 不同。
+    expect(canonicalDisplayName('deepseek-v4-flash')).not.toBe(canonicalDisplayName('deepseek-v4-1-flash'))
+    expect(canonicalDisplayName('deepseek-v4-pro')).not.toBe(canonicalDisplayName('deepseek-v4-1-flash'))
+  })
+})
+
 describe('未登记展示名的规范键补齐（MiniMax-M4 / Codely 一族）', () => {
   it('★ `minimax-m4` 有正式展示名（不显示裸键）', () => {
     // qurwork 静态目录明文 `MiniMax-M4`；未登记时聚合选择器里显示裸键
