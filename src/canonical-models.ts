@@ -299,25 +299,6 @@ const RACCOON_DATE_SUFFIX_OVERRIDES: Readonly<Record<string, string>> = Object.f
 })
 
 /**
- * **loomy 的日期快照后缀**（`deepseek-v4.1-flash-1017`）→ V4.1 Flash 主键。
- *
- * ## 依据
- *
- * 用户实例的 loomy 远端目录缓存（`~/.dsh/jet-hub/cache/model-catalog/loomy.json`，
- * 2026-12-14 实取）明文下发 `deepseek-v4.1-flash-1017`（展示名 `DeepSeek V4.1 Flash
- * 1017`）—— 静态兜底表里没有这条，但**远端在发**，不登记就自成一个孤立虚拟模型
- * （聚合选择器里多出一行 `deepseek-v4-1-flash-1017`）。与 codearts / modelscope /
- * qiniu / raccoon 的 `-1017` 同因同形，归入主键。
- *
- * ⚠️ 补丁键写**点号形态**（`deepseek-v4.1-flash-1017`）：补丁查找的第二口径是
- * `normalizeModelKey(patchId) === idKey`，点号会归一化成连字符后命中，
- * 与 loomy 远端下发的原始书写保持一致（与 qiniu / codearts 同款写法）。
- */
-const LOOMY_DATE_SUFFIX_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
-  'deepseek-v4.1-flash-1017': 'deepseek-v4-1-flash',
-})
-
-/**
  * 豆包（`doubao`）的规范键补丁。
  * 豆包远端 / 兜底目录使用的是数字代号与 `person-*-YYYYMMDD` 前后缀 id，
  * 这里显式归入跨渠道既有的规范键，避免拆成孤立虚拟模型。
@@ -624,11 +605,6 @@ export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string
      */
     raccoon: RACCOON_DATE_SUFFIX_OVERRIDES,
     /**
-     * **loomy 的日期快照后缀**（`deepseek-v4.1-flash-1017`）—— 归入主键。
-     * 依据见 `LOOMY_DATE_SUFFIX_OVERRIDES` 的注释（用户远端目录缓存 2026-12-14 实取）。
-     */
-    loomy: LOOMY_DATE_SUFFIX_OVERRIDES,
-    /**
      * **MiniMax 两站的 `DeepSeek-Flash`** —— 用户确认是 V4.1 系，归入主键。
      *
      * 依据：用户实例的远端目录缓存（`minimax.json` / `minimaxintl.json`，
@@ -769,7 +745,23 @@ export function canonicalKeyFor(
   //
   // ⚠️ 上面的逐条补丁**保留**：它们是实测取证记录（`via: 'patch'` 供面板标注），
   // 且先于本条命中；本条只是「上游换了新后缀」时的兜底。
-  const dateSnapshotBase = idKey.replace(/^deepseek-v4-1-flash-\d{4}$/, 'deepseek-v4-1-flash')
+  //
+  // ⚠️⚠️ **规则按渠道收窄，只对 `raccoon` 生效**（2026-12-16 合并上游 #180 时定案）。
+  //
+  // 上游 `aggregate-loomy-cross-channel-180.spec.ts` 有一条守卫：**没有**推广成
+  // 「剥 -NNNN」—— `buddy` 的 `deepseek-v4.1-flash-0731` 必须保持独立键，因为
+  // buddy 上没有该 build 的补丁，剥了就是把不同 build 并了。
+  //
+  // 而 `normalizeModelKey` 会剥 `sn-` ⇒ `raccoon` 的 `sn-deepseek-v4-1-flash-1214`
+  // 与 `buddy` 的 `deepseek-v4.1-flash-1214` 归一化后是**同一个 `idKey`**，仅靠 id
+  // 形态无法区分两者。⇒ 判据必须带上渠道：本规则只覆盖当初实测复发的 `raccoon`
+  // （见上方注释里的 2026-12-14 复发记录），其它渠道一律走逐条补丁。
+  //
+  // ⚠️ 别把渠道判断删掉来「统一」：删掉即把 buddy 的独立 build 静默并进主键，
+  // 用户选「DeepSeek V4.1 Flash」时可能被路由到一个**不是他要的 build**。
+  const dateSnapshotBase = provider === 'raccoon'
+    ? idKey.replace(/^deepseek-v4-1-flash-\d{4}$/, 'deepseek-v4-1-flash')
+    : idKey
   if (dateSnapshotBase !== idKey && !EXCLUDED_ALIASES.has(dateSnapshotBase)) {
     return { key: dateSnapshotBase, via: 'id' }
   }
