@@ -115,6 +115,14 @@ export const AGGREGATE_TTL_MS = 60_000
 export const AGGREGATE_CATALOG_TTL_MS = 60_000
 
 /**
+ * ⚠️ **临时诊断节流**（2026-12-17 排障「重启后裸键仍在」时加；根因确认后**删除**）。
+ *
+ * 记录上一次把 `listModels` 的下发结果落盘的时刻。模块级变量是**刻意**的：
+ * 它只服务诊断，不进任何实例状态，也不参与路由。
+ */
+let DIAG_LIST_MODELS_AT = 0
+
+/**
  * 后台那一轮目录刷新的**放弃等待**预算（毫秒）。
  *
  * ## ⚠️⚠️ 为什么必须有它（`catalogRefreshInFlight` 的单向门，2026-10-18 复审实测）
@@ -1654,6 +1662,39 @@ export class AggregateAdapter extends LlmAdapter {
         ...contextWindow === undefined ? {} : { contextWindow },
       }
       entries.push(entry)
+    }
+    /**
+     * ⚠️ **临时诊断**（2026-12-17，排障「重启后裸键仍在」时加；根因确认后删除）。
+     *
+     * 把**实际下发**的模型 id 与目录全量 key 落盘，供外部核对「DSH 运行时到底算了什么」。
+     * 之所以不靠日志：desktop 应用的 `ctx.logger` 输出位置不稳定，落盘文件可被直接读取。
+     *
+     * 节流 30 秒：`listModels` 会被选择器高频调用，逐次写盘没有必要。
+     */
+    const now = Date.now()
+    if (now - DIAG_LIST_MODELS_AT > 30_000) {
+      DIAG_LIST_MODELS_AT = now
+      void (async () => {
+        try {
+          const [{ writeFileSync }, { homedir }, { join }] = await Promise.all([
+            import('node:fs'),
+            import('node:os'),
+            import('node:path'),
+          ])
+          writeFileSync(
+            join(homedir(), '.dsh', 'jet-hub', 'diag-listmodels.json'),
+            JSON.stringify({
+              at: now,
+              listedIds: entries.map((entry) => entry.id),
+              allKeys: models.map((model) => model.key),
+              bareKeys: models.map((model) => model.key)
+                .filter((key) => /^deepseek-v4-1-flash-\d{4}$/.test(key)),
+            }, null, 2),
+          )
+        } catch {
+          /* 诊断失败不影响主流程 */
+        }
+      })()
     }
     return entries
   }
