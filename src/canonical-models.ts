@@ -299,6 +299,32 @@ const RACCOON_DATE_SUFFIX_OVERRIDES: Readonly<Record<string, string>> = Object.f
 })
 
 /**
+ * 日期快照后缀**按规则识别**的渠道白名单（`deepseek-v4-1-flash-<4位数字>`）。
+ *
+ * ## 为什么是白名单而不是「所有渠道」
+ *
+ * 上游 `aggregate-loomy-cross-channel-180.spec.ts` 的守卫要求 `buddy` 的
+ * `deepseek-v4.1-flash-0731` 保持独立键 —— buddy 上没有该 build 的补丁，
+ * 剥了后缀就是把不同 build 并了（用户可能被路由到不是他要的 build）。
+ *
+ * ## 为什么靠渠道而不是靠 id 形态
+ *
+ * `normalizeModelKey` 会剥 `sn-` ⇒ `raccoon` 的 `sn-deepseek-v4-1-flash-1214`
+ * 与 `buddy` 的 `deepseek-v4.1-flash-1214` 归一化后是**同一个 `idKey`**，
+ * 仅凭 id 无法区分「按月换 build 的同一模型」与「并存的不同 build」。
+ *
+ * ## 加一家之前必须做的事
+ *
+ * 读该家的实测目录缓存（`~/.dsh/jet-hub/cache/model-catalog/<provider>.json`），
+ * 确认带后缀条目的**性质**：
+ *
+ * - **只有**带后缀版本（按月换 build）⇒ 可加（如 `raccoon`）；
+ * - 带后缀与无后缀**并存且倍率/contextWindow 相同** ⇒ 可加（如 `trae`，2026-12-17）；
+ * - 带后缀是**独立 build**（倍率或能力不同）⇒ **不要加**，走逐条补丁登记。
+ */
+const DATE_SNAPSHOT_PROVIDERS: ReadonlySet<string> = new Set(['raccoon', 'trae'])
+
+/**
  * 豆包（`doubao`）的规范键补丁。
  * 豆包远端 / 兜底目录使用的是数字代号与 `person-*-YYYYMMDD` 前后缀 id，
  * 这里显式归入跨渠道既有的规范键，避免拆成孤立虚拟模型。
@@ -746,7 +772,7 @@ export function canonicalKeyFor(
   // ⚠️ 上面的逐条补丁**保留**：它们是实测取证记录（`via: 'patch'` 供面板标注），
   // 且先于本条命中；本条只是「上游换了新后缀」时的兜底。
   //
-  // ⚠️⚠️ **规则按渠道收窄，只对 `raccoon` 生效**（2026-12-16 合并上游 #180 时定案）。
+  // ⚠️⚠️ **规则按渠道白名单生效**（2026-12-16 合并上游 #180 时定案；2026-12-17 补入 trae）。
   //
   // 上游 `aggregate-loomy-cross-channel-180.spec.ts` 有一条守卫：**没有**推广成
   // 「剥 -NNNN」—— `buddy` 的 `deepseek-v4.1-flash-0731` 必须保持独立键，因为
@@ -754,12 +780,23 @@ export function canonicalKeyFor(
   //
   // 而 `normalizeModelKey` 会剥 `sn-` ⇒ `raccoon` 的 `sn-deepseek-v4-1-flash-1214`
   // 与 `buddy` 的 `deepseek-v4.1-flash-1214` 归一化后是**同一个 `idKey`**，仅靠 id
-  // 形态无法区分两者。⇒ 判据必须带上渠道：本规则只覆盖当初实测复发的 `raccoon`
-  // （见上方注释里的 2026-12-14 复发记录），其它渠道一律走逐条补丁。
+  // 形态无法区分两者。⇒ 判据必须带上渠道。
   //
-  // ⚠️ 别把渠道判断删掉来「统一」：删掉即把 buddy 的独立 build 静默并进主键，
+  // 白名单依据（逐渠道实测目录缓存 `~/.dsh/jet-hub/cache/model-catalog/`）：
+  //
+  // | 渠道 | 目录里的条目 | 结论 |
+  // | --- | --- | --- |
+  // | `raccoon` | **只有** `sn-…-1017` / `sn-…-1214`，无无后缀版本 | 按月换 build ⇒ 归主键 |
+  // | `trae` | `deepseek-v4.1-flash` **与** `deepseek-v4.1-flash-1214` 两条**并存**，且倍率/contextWindow 完全相同（x0.12→x0.06、1000000）| 同模型的重复写法 ⇒ 归主键 |
+  //
+  // trae 那条不并的后果（用户 2026-12-17 截图实测）：选择器里同时出现
+  // 「DeepSeek V4.1 Flash」与裸键「deepseek-v4-1-flash-1214」两行，
+  // 点哪一行都路由到同一个模型，纯粹是噪音。
+  //
+  // ⚠️ 别把渠道白名单删掉来「统一」：删掉即把 buddy 的独立 build 静默并进主键，
   // 用户选「DeepSeek V4.1 Flash」时可能被路由到一个**不是他要的 build**。
-  const dateSnapshotBase = provider === 'raccoon'
+  // ⚠️ 也别把它推广成「所有渠道」—— 白名单每加一家都要先看该家目录的实测形态。
+  const dateSnapshotBase = DATE_SNAPSHOT_PROVIDERS.has(provider)
     ? idKey.replace(/^deepseek-v4-1-flash-\d{4}$/, 'deepseek-v4-1-flash')
     : idKey
   if (dateSnapshotBase !== idKey && !EXCLUDED_ALIASES.has(dateSnapshotBase)) {

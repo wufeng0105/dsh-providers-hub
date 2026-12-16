@@ -864,6 +864,17 @@ describe('DeepSeek V4.1 Flash 的日期快照后缀按规则识别（不逐条�
       .toBe('my-deepseek-v4-1-flash-1017')
   })
 
+  it('★ trae 的 `-1214` 并入主键（与无后缀那条同价并存，2026-12-17 截图实测）', () => {
+    // trae 目录**同时**下发 `deepseek-v4.1-flash` 与 `deepseek-v4.1-flash-1214`，
+    // 且倍率/contextWindow 完全相同（x0.12→x0.06、1000000）⇒ 同模型的重复写法。
+    // 不并的后果（用户报障）：选择器里同时出现「DeepSeek V4.1 Flash」与裸键
+    // `deepseek-v4-1-flash-1214` 两行，点哪行都路由到同一个模型。
+    expect(canonicalKeyFor('trae', 'deepseek-v4.1-flash-1214', 'DeepSeek-V4.1-Flash-1214 · x0.12→x0.06')?.key)
+      .toBe('deepseek-v4-1-flash')
+    expect(canonicalKeyFor('trae', 'deepseek-v4.1-flash', 'DeepSeek-V4.1-Flash · x0.12→x0.06')?.key)
+      .toBe('deepseek-v4-1-flash')
+  })
+
   it('★ V4 Flash / V4 Pro 保持独立（用户口径：这两个不动）', () => {
     expect(canonicalKeyFor('buddy', 'deepseek-v4-flash', 'Deepseek-V4-Flash · x0.17')?.key)
       .toBe('deepseek-v4-flash')
