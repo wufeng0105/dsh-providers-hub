@@ -4971,6 +4971,218 @@ function QoderTrafficGuardToggle({ provider, rpcCall }) {
       : null);
 }
 
+/**
+ * 「请求间隔」：渠道级 / 模型级**主动最小请求间隔**（GitHub issue #230）。
+ *
+ * 入口位置与 Qoder 的「单账号限流」开关相同（渠道页工具栏）。两者的区别：
+ * - Qoder 的「单账号限流」键是 **per-credentialRef** ⇒ 换号可绕过；
+ * - 本开关按 **providerId** 计时（渠道级）/ `providerId + model`（模型级）
+ *   ⇒ 换号**绕不过**。两者可以同时存在，互不改写。
+ *
+ * ⚠️ 默认关闭（`channelMs = 0` + 空 `models`），不预置任何渠道默认值。
+ * ⚠️ 只把**配置**持久化到 state.json；运行时 lastSentAt 只在宿主进程内存里。
+ */
+function RequestIntervalSetting({ provider, rpcCall }) {
+  const [opened, setOpened] = React.useState(false)
+  const [phase, setPhase] = React.useState('idle')
+  const [channelMs, setChannelMs] = React.useState('0')
+  const [rows, setRows] = React.useState([])
+  const [error, setError] = React.useState('')
+  const [saved, setSaved] = React.useState('')
+
+  const load = React.useCallback(async () => {
+    setPhase('loading')
+    setError('')
+    setSaved('')
+    try {
+      const value = await rpcCall('requestInterval.get', { provider })
+      if (typeof value?.channelMs !== 'number') throw new Error('服务端未返回请求间隔配置')
+      const models = value.models && typeof value.models === 'object' ? value.models : {}
+      setChannelMs(String(value.channelMs))
+      setRows(Object.entries(models).map(([model, ms]) => ({ model, ms: String(ms) })))
+      setPhase('ready')
+    } catch (caught) {
+      setError('读取请求间隔失败：' + (caught?.message || '未知错误'))
+      setPhase('failed')
+    }
+  }, [provider, rpcCall])
+
+  React.useEffect(() => {
+    if (!opened) return
+    void load()
+  }, [opened, load])
+
+  const markDirty = () => { setSaved('') }
+
+  const updateRow = (index, patch) => {
+    markDirty()
+    setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
+  }
+
+  const save = async () => {
+    setError('')
+    setSaved('')
+    const channel = String(channelMs).trim()
+    const parsedChannel = channel === '' ? 0 : Number(channel)
+    if (!Number.isFinite(parsedChannel) || parsedChannel < 0) {
+      setError('渠道级间隔必须是 ≥ 0 的数字（0 = 关闭）')
+      return
+    }
+    const models = {}
+    for (const row of rows) {
+      const model = String(row.model ?? '').trim()
+      const raw = String(row.ms ?? '').trim()
+      // 完全空行直接忽略（用户点了「添加」又没填）
+      if (model === '' && raw === '') continue
+      if (model === '') {
+        setError('模型级间隔的模型 id 不能为空')
+        return
+      }
+      if (model === '__proto__' || model === 'constructor' || model === 'prototype') {
+        setError(`非法模型 id：${model}`)
+        return
+      }
+      const ms = raw === '' ? 0 : Number(raw)
+      if (!Number.isFinite(ms) || ms < 0) {
+        setError(`模型 ${model} 的间隔必须是 ≥ 0 的数字（0 = 不额外等待）`)
+        return
+      }
+      if (ms > 0) models[model] = Math.round(ms)
+    }
+    setPhase('saving')
+    try {
+      const value = await rpcCall('requestInterval.set', {
+        provider,
+        channelMs: Math.round(parsedChannel),
+        models,
+      })
+      if (typeof value?.channelMs !== 'number') throw new Error('服务端未返回保存后的配置')
+      setChannelMs(String(value.channelMs))
+      const nextModels = value.models && typeof value.models === 'object' ? value.models : {}
+      setRows(Object.entries(nextModels).map(([model, ms]) => ({ model, ms: String(ms) })))
+      setSaved('已保存')
+      setPhase('ready')
+    } catch (caught) {
+      setError('保存请求间隔失败：' + (caught?.message || '未知错误'))
+      setPhase('failed')
+    }
+  }
+
+  const trigger = React.createElement('button', {
+    className: 'dim-jh-btn',
+    title: '设置本渠道「主动最小请求间隔」：按渠道计时，换账号也绕不过；'
+      + '可再叠加模型级间隔（两者同时配置时取较大值）。默认关闭。',
+    onClick: () => setOpened(true),
+  }, '请求间隔')
+
+  if (!opened) return trigger
+
+  return React.createElement(React.Fragment, null,
+    trigger,
+    React.createElement('div', {
+      className: 'dim-jh-modalOverlay',
+      onClick: (event) => { if (event.target === event.currentTarget) setOpened(false) },
+    },
+      React.createElement('div', {
+        className: 'dim-jh-modal',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': `${provider} 请求间隔`,
+      },
+        React.createElement('div', { className: 'dim-jh-modalHead' },
+          React.createElement('div', { className: 'dim-jh-modalTitle' },
+            React.createElement('strong', null, '请求间隔'),
+            React.createElement('span', { className: 'dim-jh-modalSubtitle' }, provider)),
+          React.createElement('button', {
+            className: 'dim-jh-btn',
+            title: '关闭',
+            onClick: () => setOpened(false),
+          }, '×')),
+        React.createElement('p', { className: 'dim-jh-modalHint' },
+          '发出请求的最小间隔（不是并发上限）。请求一旦发出（成功、4xx、5xx 都算）就开始计时；'
+          + '「正在等待」绝不会被记成账号被限流，也不会改写既有的 modelRateLimits 冷却。'
+          + '默认关闭；渠道级与模型级同时配置时，等待取两者的较大值。'),
+        React.createElement('div', { className: 'dim-jh-modalBody' },
+          phase === 'loading'
+            ? React.createElement('p', { className: 'dim-jh-modalHint' }, '读取中…')
+            : React.createElement(React.Fragment, null,
+              React.createElement('div', { className: 'dim-jh-windowField' },
+                React.createElement('div', { className: 'dim-jh-windowLabel' },
+                  React.createElement('span', null, '渠道级最小间隔'),
+                  React.createElement('input', {
+                    type: 'number',
+                    className: 'dim-jh-windowInput',
+                    min: 0,
+                    step: 100,
+                    value: channelMs,
+                    'aria-label': '渠道级最小请求间隔（毫秒）',
+                    onChange: (event) => { markDirty(); setChannelMs(event.target.value) },
+                  }),
+                  React.createElement('span', { className: 'dim-jh-windowUnit' }, '毫秒（0 = 关闭）'))),
+              React.createElement('div', { className: 'dim-jh-settingsSectionTitle' }, '模型级（可选，叠加在渠道级之上）'),
+              rows.map((row, index) => React.createElement('div', {
+                className: 'dim-jh-windowField',
+                key: `request-interval-row-${index}`,
+              },
+                React.createElement('div', { className: 'dim-jh-windowLabel' },
+                  React.createElement('input', {
+                    type: 'text',
+                    className: 'dim-jh-input',
+                    placeholder: '模型 id',
+                    value: row.model,
+                    'aria-label': `模型 ${index + 1} 的 id`,
+                    onChange: (event) => updateRow(index, { model: event.target.value }),
+                  }),
+                  React.createElement('input', {
+                    type: 'number',
+                    className: 'dim-jh-windowInput',
+                    min: 0,
+                    step: 100,
+                    value: row.ms,
+                    'aria-label': `模型 ${index + 1} 的最小间隔（毫秒）`,
+                    onChange: (event) => updateRow(index, { ms: event.target.value }),
+                  }),
+                  React.createElement('span', { className: 'dim-jh-windowUnit' }, '毫秒'),
+                  React.createElement('button', {
+                    className: 'dim-jh-btn',
+                    type: 'button',
+                    title: '移除这一条模型级间隔',
+                    onClick: () => {
+                      markDirty()
+                      setRows((current) => current.filter((_, i) => i !== index))
+                    },
+                  }, '移除')))),
+              React.createElement('button', {
+                className: 'dim-jh-btn',
+                type: 'button',
+                onClick: () => {
+                  markDirty()
+                  setRows((current) => [...current, { model: '', ms: '' }])
+                },
+              }, '添加模型级间隔'),
+              React.createElement('p', { className: 'dim-jh-settingsNote' },
+                '⚠️ 计时状态只在本进程内存里，重启归零、不写 state.json。'
+                + 'dsh web 与 desktop 两个实例会各自计时 ⇒ 两边同时发请求时，实际间隔可能减半。'),
+              error === '' ? null : React.createElement('p', {
+                className: 'dim-jh-settingsInlineFail',
+                role: 'alert',
+              }, error),
+              saved === '' ? null : React.createElement('p', { className: 'dim-jh-settingsNote' }, saved))),
+        React.createElement('div', { className: 'dim-jh-modalActions' },
+          React.createElement('button', {
+            className: 'dim-jh-btn',
+            type: 'button',
+            onClick: () => setOpened(false),
+          }, '关闭'),
+          React.createElement('button', {
+            className: 'dim-jh-btn',
+            'data-kind': 'primary',
+            type: 'button',
+            disabled: phase === 'loading' || phase === 'saving',
+            onClick: () => void save(),
+          }, phase === 'saving' ? '保存中…' : '保存')))))
+}
+
 function ModelscopeAutoCheckinToggle({ rpcCall }) {
   const [enabled, setEnabled] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
@@ -7108,6 +7320,101 @@ function ProviderPanel({
       }
       return;
     }
+    /**
+     * ⚠️ DevEco Code（`deveco`，2026-12-12）：新增账号 = 华为账号网页登录。
+     *
+     * 与上面 QuWork 同构：宿主 `account.create { mode: 'browser' }` 先登记占位
+     * 条目、起好登录流程后**立刻**返回 `accountId`；用户在浏览器里登完由既有
+     * 的 `startLoginPoll`（`login.poll`）收口，本分支不再自写第二个轮询循环。
+     *
+     * ⚠️ 必须在通用 `account.create` 之前早退：通用载荷（`buildCreateAccountPayload`）
+     * 对 deveco 只产出 `{ provider }`、不带 `mode` ⇒ 宿主的 deveco 分支判据
+     * `provider === DEVECO.id && req.mode === 'browser'` 不成立，一路落到链尾的
+     * 「未识别 provider」分支，用户看到的就是 `unknown provider: deveco`。
+     * 这正是把 DevEco Code 接进宿主后漏掉的**客户端入口**（QuWork 当初同款）。
+     *
+     * ⚠️⚠️ **登录窗口由宿主打开，客户端这里不再 `window.open`**（2026-12-12 按代码
+     * 事实核对，不是照注释抄的结论）：
+     * - `src/deveco-oauth.ts` 的 `startDevecoLogin` 在本地回调 server `listen`
+     *   成功之后、`return { loginUrl, result, close }` 之前，只要
+     *   `options.openBrowser !== false` 就自己调 `openDevecoBrowser(loginUrl)`
+     *   （Windows 上是 `rundll32 url.dll,FileProtocolHandler` 开**系统默认
+     *   浏览器**；它还要过 `autoOpenBrowserEnabled()` 这道面板闸门）；
+     * - `src/deveco-auth.ts` 的 `DevecoAuth.createLoginFlow` 调 `loginFlowFactory`
+     *   时**不传 `openBrowser`**（只传 `product` / `fetcher` / `timeoutMs`）
+     *   ⇒ 默认就是自动开窗；
+     * - 宿主 `src/jet-hub-rpc.ts` 的 deveco 分支调的正是 `auths.deveco.startLogin(...)`。
+     * ⇒ 等 `account.create` 返回时窗口**已经开了**。客户端若再 `window.open` 一次，
+     *   用户会同时看到两个登录页（且第二个还可能被浏览器拦截）。所以这里与
+     *   marvis / qurwork / baizhi 同款：拿到 `accountId` 后**只轮询**。
+     *
+     * ⚠️ 宿主回的 `loginUrl`（带实际回调端口与一次性 nonce）**不打印、不外传**：
+     * 它含登录状态参数（同「凭据不进 console」口径，见下方通用路径的说明）。
+     *
+     * ★★ **面板关闭「自动打开浏览器」时必须把 `loginUrl` 交给用户**（2026-12-13
+     * 独立评审发现）：宿主遇到这道闸门时**不拉起登录窗口**（无痕窗与普通开窗都
+     * 不做）。此时 deveco 是唯一「有真实授权地址、却又只靠宿主开窗」的渠道
+     * （qurwork / marvis / baizhi 没有地址可给）⇒ 若这里把 `loginUrl` 丢掉，
+     * 用户在面板上**没有任何办法**完成登录，只能去翻宿主日志。
+     * ⇒ 复用通用的「手动登录链接」兜底（可点击链接 + 复制按钮，下方
+     *    `loginUrlForManual` 区块渲染）：与通用路径同一组 state、同一套收口
+     *    （`startLoginPoll` 在成功 / 失败 / 超时三个收口点都会清掉它）。
+     * ⚠️ 开关关闭时仍然**不 `window.open`**：它的含义就是「不要替我开窗」。
+     *
+     * ★★ **登录窗口默认是宿主拉起的无痕独立窗口**（与其余浏览器登录渠道同款）：
+     * 宿主返回 `incognitoOpened`，本分支按它分三种去向，见下方 `createAccount`
+     * 内的第一段注释。
+     */
+    if (provider === 'deveco') {
+      setCreating(true);
+      setError(null);
+      try {
+        const created = await rpcCall('account.create', { provider: 'deveco', mode: 'browser' });
+        const accountId = created && created.accountId ? created.accountId : '';
+        if (!accountId) {
+          setProbeNotice({ tone: 'error', text: '宿主未返回账号 id，请重试', details: [] });
+          return;
+        }
+        // 打开授权页的去向，按优先级**互斥**地分四种（判据与下方通用路径同一取向）：
+        // ① 面板关闭了「自动打开浏览器」⇒ **最高优先**：宿主没开任何窗口，把 `loginUrl`
+        //    交给用户手动打开。⚠️ 必须排在最前面：若先看 `incognitoOpened`，这道闸门
+        //    就会被后面的分支吞掉，用户在面板上再没有办法完成登录。
+        // ② 宿主已拉起**无痕独立窗口**（`incognitoOpened === true`）⇒ 这里**不再开窗**。
+        // ③ 宿主明确回报没拉起来（`incognitoOpened === false`：读不到默认浏览器 /
+        //    spawn 失败）⇒ 退回普通窗口（`window.open`）。
+        // ④ 老版本宿主不返回该字段（`undefined`）⇒ 它自己已开过系统浏览器，**不再开窗**。
+        //    ⚠️ 所以第 ③ 格必须用 `=== false` **精确匹配**，不能写成 `!== true`。
+        const manualUrl = created && typeof created.loginUrl === 'string' ? created.loginUrl : '';
+        const manualMode = !loginAutoOpenEnabled() && manualUrl.length > 0;
+        const fallbackWindowOpened = !manualMode && created.incognitoOpened === false && manualUrl.length > 0;
+        if (manualMode) {
+          setLoginUrlForManual(manualUrl);
+          setLoginManualMode(true);
+          setLoginLinkCopied(await copyToClipboard(manualUrl, { silent: true }));
+        } else if (fallbackWindowOpened) {
+          try { window.open(manualUrl, '_blank', 'width=980,height=760'); } catch { /* 开不了窗：下面的轮询会超时并给出提示 */ }
+        }
+        setProbeNotice({
+          tone: 'ok',
+          text: manualMode
+            ? '已关闭「自动打开浏览器」：DevEco Code 登录链接已复制到剪贴板，请粘贴到浏览器打开，并用华为账号完成登录。'
+            : fallbackWindowOpened
+              ? '未能打开独立登录窗口，已改用普通浏览器窗口。请用华为账号完成登录，完成后会自动创建账号。'
+              : '登录窗口已打开，请在浏览器里用华为账号完成登录，完成后会自动创建账号。',
+          details: [],
+        });
+        startLoginPoll({ accountId, provider: 'deveco' });
+      } catch (caught) {
+        setProbeNotice({
+          tone: 'error',
+          text: caught && caught.message ? caught.message : '打开 DevEco Code 登录窗口失败',
+          details: [],
+        });
+      } finally {
+        setCreating(false);
+      }
+      return;
+    }
 
     setCreating(true);
     let accountId = '';
@@ -8359,6 +8666,9 @@ function ProviderPanel({
         provider === 'qoder' || provider === 'qodercn'
           ? React.createElement(QoderTrafficGuardToggle, { key: provider, provider, rpcCall })
           : null,
+        // 主动请求间隔（GitHub issue #230）：所有渠道都可配置，默认关闭。
+        // 位置与 Qoder 的「单账号限流」相邻，但键按 providerId（换号绕不过）。
+        React.createElement(RequestIntervalSetting, { key: 'request-interval', provider, rpcCall }),
         /**
          * ★ **分档窗口按钮**（2026-11-19，用户指定位置：永久积分 与 模型 之间）。
          *

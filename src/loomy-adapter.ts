@@ -226,14 +226,21 @@ function readInputModalities(entry: Record<string, unknown>): string[] {
  * 这与 `agnescode`（`catalog()` 里 `merged` 并集）和 `qoder`（远端按账号下发必须并集）
  * 是同一类坑，loomy 是漏网的那家。
  *
- * ## ⚠️ 为什么并集是对的（有真机实测，不是推断）
+ * ## ⚠️ 为什么并集是对的，以及「目录优先」（#249 修正了 #207 的结论）
  *
- * 报障者做的决定性实验（2026-12-01，真实凭据、逐个串行、SSE 流）：
- * **目录 ≠ 可用性** —— 账号 A 能调 B 独有的 `spark.x2.6-low` / `spark.x2.6-4b`（均 200 OK），
- * 账号 B 也能调 A 独有的 `spark.x2.6` / `GLM-5.3-Flash`（均 200 OK）。
+ * 目录必须取并集：否则第二个账号独有的模型在模型选择器里**永久选不到**。
  *
- * ⇒ 因此**不需要**给选号加「只挑含该模型的账号」的过滤（那会把可用组合凭空砍掉）；
- * 只要把目录并起来让模型**可选**即可 —— 任何账号都能服务它们。
+ * ⚠️ **「互调 200 OK」不再被当作「目录 ≠ 可用性」的证据**：
+ * #207 那次真机实验（2026-12-01）**只看了 HTTP 200**；#249 带响应 `model`
+ * 的取证（2026-12-15/16）显示，目录外的请求会被**静默改写**成该账号目录里的
+ * 第一个 chat 模型（目录 2 的账号请求 `spark-x2.6` → 200 但响应
+ * `model = spark-x2.6-low`；目录 12 的账号则原样返回）。
+ * ⇒ 「目录即可用性」很可能成立，故**选号改为优先目录含该模型的账号**
+ *（见 `preferLoomyAccountsByCatalog`）。
+ *
+ * ⚠️ **只做优先级，不做严格过滤**：目录不是充分条件（#207 实测过「目录里有但
+ * TimeoutError」），且目录不全的账号也可能真能调；故其余账号仍**排在后面兜底**，
+ * 不排除。
  *
  * ## 合并规则
  *
@@ -443,8 +450,53 @@ export const LOOMY_PROBE_BACKOFF_MS = 5 * 60_000
 function isLoomyTerminalRefreshError(error: unknown): boolean {
   return error instanceof Error && error.name === 'RefreshTokenExpiredError'
 }
-/** 429 限流冷却：1 小时（与 trae soft-rate 同档）。 */
-const LOOMY_RATE_LIMIT_COOLDOWN_MS = 3_600_000
+/**
+ * 429 限流冷却：**5 分钟**（天数级冷却见 {@link loomyCooldownResetAtMs} 的 `quota` 分支）。
+ *
+ * ## ⚠️ 原值是 1 小时（`3_600_000`）—— 把一个**短暂的**上游繁忙放大成 1 小时不可用
+ * （issue #249 问题 1）
+ *
+ * 报文形态：
+ *
+ * ```json
+ * {"error":{"message":"模型服务当前繁忙，请稍候","type":"rate_limit_error","param":null,
+ *   "code":429,"metadata":{"provider_name":"iflytek-spark-loomy-2"}}}
+ * ```
+ *
+ * `metadata.provider_name` 指向**讯飞侧推理集群** ⇒ 这是**集群瞬时繁忙**，
+ * **不是账号级配额、也不是固定窗口**。
+ *
+ * ## ⚠️⚠️ 恢复窗口**不稳定** —— 别把它当成「恒为 N 秒 / N 分钟」的规律
+ *
+ * 报障者 2026-12-16 复测（同账号、同模型）：
+ *
+ * | 节奏 | 结果 |
+ * |---|---|
+ * | 8 秒间隔，账号 B | `#1` **429**，`#2`~`#4` **200**（第 2 发就恢复） |
+ * | 8 秒间隔，账号 A | 4 发全 **200** |
+ * | 15 秒 × 14（3.7 分钟） | 全 200（零 429） |
+ * | 3 秒 × 12（50 秒） | 全 200（零 429） |
+ * | **零间隔** × 8（1.2 秒内） | 全 200（零 429） |
+ *
+ * ⇒ **429 与「请求频率」没有稳定对应关系**：零间隔 8 发一次不触发，而 8 秒间隔
+ * 第 1 发就撞上。观测到的恢复历时**既有约 8 秒、也有约 2 分钟**
+ * （2026-12-15 那轮两轮独立复现）⇒ 把窗口当成固定值（例如「恒为 2 分钟」）
+ * 会让后来人据此调参而调错。
+ *
+ * ⇒ 5 分钟取作**保守上界**，不是「实测恢复时间」。
+ * **1 小时依然是错的**：撞一次 429 就白丢约 **58 分钟**可用性，两个 loomy 号
+ * 先后撞墙 ⇒ 整条线 1 小时不可用；而按保守上界取 5 分钟，上游若只是瞬时繁忙，
+ * 代价只有几分钟，若更持久，多等几分钟也无害。
+ *
+ * ⚠️ 冷却的作用是「**别再为一个已知会失败的号花上游请求**」，**不是**「等上游自愈」：
+ * 何时放行由讯飞侧决定，本地标记只避免重复撞墙、不干扰换号顺序。
+ *
+ * ⚠️ **时长依据是 issue #249 报障者的真机实测，本轮未独立打上游复核**
+ * （如实登记：本轮只验证了代码现状与用例，没有真机 429 实验）。
+ * ⚠️ 与 trae `soft-rate`（60s）**不再同档**，这是刻意的：两家的失败形态与取证结论
+ * 不同，「为统一而同档」会让其中一家必然不合理。冷却时长由各自取证决定。
+ */
+const LOOMY_RATE_LIMIT_COOLDOWN_MS = 5 * 60_000
 
 /**
  * Loomy 的失败类别。**「要不要换号」与「要不要写冷却」是两件事**——
@@ -523,6 +575,97 @@ export function loomyTraceHeadersOf(
     if (typeof value === 'string' && value.trim().length > 0) parts.push(`${name}=${value.trim()}`)
   }
   return parts.length === 0 ? '' : ` [${parts.join(' ')}]`
+}
+
+/** 把未知值读成「非空字符串」；其余（缺失 / 数字 / 嵌套对象 / 空白串）一律空串。 */
+function nonEmptyString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/** 从上游错误报文里摘出的可读信息。两个字段**都可能为空**（拿不到就不编）。 */
+export interface LoomyUpstreamErrorInfo {
+  /** 上游原始 message（`error.message` → 顶层 `message` → `desc`）。 */
+  message: string
+  /** 上游集群 / 提供方名（`error.metadata.provider_name`）。 */
+  providerName: string
+}
+
+/** {@link parseLoomyUpstreamError} 的「什么都没拿到」结果（共享同一个不可变对象）。 */
+const NO_LOOMY_UPSTREAM_INFO: LoomyUpstreamErrorInfo = { message: '', providerName: '' }
+
+/**
+ * ★★ **从上游错误报文里摘出「谁在忙」**（issue #249 问题 1）。
+ *
+ * ## 为什么要它
+ *
+ * 429 的真实含义不在状态码里：报障者实测的报文是
+ *
+ * ```json
+ * {"error":{"message":"模型服务当前繁忙，请稍候","type":"rate_limit_error","param":null,
+ *   "code":429,"metadata":{"provider_name":"iflytek-spark-loomy-2"}}}
+ * ```
+ *
+ * `metadata.provider_name` 说明是**上游集群繁忙**，**不是**本账号额度用尽、也不是
+ * 账号被罚。而旧文案只说「loomy: 模型服务当前繁忙，请稍候」—— 用户读到的第一反应
+ * 是「我的账号怎么了」，于是去翻积分、去重新登录。
+ *
+ * ## 容错要求（**每一个字段都必须独立容错**）
+ *
+ * - `error` 可能是**对象**（OpenAI 形态），也可能是**字符串**（Cline 形态），还可能缺失；
+ * - `error.metadata` 可能缺失、可能是数组、可能是字符串；
+ * - `provider_name` 可能缺失、可能是**嵌套对象** —— 此时 `String(...)` 会产出
+ *   `[object Object]` 并写进给用户的文案，**比没有更糟** ⇒ 非字符串一律当「没拿到」。
+ *
+ * ⇒ 任何一层不符合预期都退化成空串，**绝不抛错**：拿不到信息只是文案少一段，
+ * 不能把「一次 429」变成「解析崩溃」。
+ */
+export function parseLoomyUpstreamError(errorText: string): LoomyUpstreamErrorInfo {
+  if (typeof errorText !== 'string' || errorText.trim().length === 0) return NO_LOOMY_UPSTREAM_INFO
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(errorText)
+  } catch {
+    // 非 JSON（HTML 网关页等）：不是本函数能读的形态，不是错误。
+    return NO_LOOMY_UPSTREAM_INFO
+  }
+  if (typeof parsed !== 'object' || parsed === null) return NO_LOOMY_UPSTREAM_INFO
+  const root = parsed as Record<string, unknown>
+  const errorObject = typeof root.error === 'object' && root.error !== null
+    ? root.error as Record<string, unknown>
+    : undefined
+  const message = (errorObject === undefined
+    ? nonEmptyString(root.error)
+    : nonEmptyString(errorObject.message))
+    || nonEmptyString(root.message)
+    || nonEmptyString(root.desc)
+  const metadata = errorObject !== undefined
+    && typeof errorObject.metadata === 'object'
+    && errorObject.metadata !== null
+    ? errorObject.metadata as Record<string, unknown>
+    : undefined
+  const providerName = metadata === undefined ? '' : nonEmptyString(metadata.provider_name)
+  return { message, providerName }
+}
+
+/**
+ * 429 的错误文案后缀：带上**上游集群名**与**上游原话**，并说明冷却时长。
+ *
+ * - 非 429 一律返回空串（本提示只服务于「上游集群繁忙」这一格）；
+ * - 两个字段都拿不到时**仍输出一句可读的归因**，不返回空串以外的东西、也不抛错。
+ *
+ * ⚠️ 文案里同时写明「非本账号额度问题」：这是本格最关键的一句 —— 用户看到 429
+ * 会先怀疑自己的账号（积分 / 凭证），而实测证据（`metadata.provider_name`）说明
+ * 是上游集群在限流。
+ */
+export function loomyRateLimitHint(errorText: string, status: number): string {
+  if (status !== 429) return ''
+  const { message, providerName } = parseLoomyUpstreamError(errorText)
+  const parts: string[] = []
+  if (providerName.length > 0) parts.push(`上游集群：${providerName}`)
+  if (message.length > 0) parts.push(`上游消息：${message}`)
+  parts.push('属上游集群繁忙，非本账号额度问题')
+  parts.push(`已按 ${Math.round(LOOMY_RATE_LIMIT_COOLDOWN_MS / 60_000)} 分钟冷却该号该模型`)
+  return `（${parts.join('；')}）`
 }
 
 export function classifyLoomyFailure(errorText: string, status: number): LoomyFailureClass {
@@ -669,7 +812,7 @@ export function recordsLoomyRateLimit(cls: LoomyFailureClass): cls is 'quota' | 
  * | 类别 | 冷却终点 | 依据 |
  * |---|---|---|
  * | `quota` | **UTC+8 当日 24:00**（`nextUtc8DayStartMs`） | 每日赠送额度按自然日重置 |
- * | `rate` | 撞墙时刻 + 1 小时 | 频率类分钟级恢复，与 trae soft-rate 同档 |
+ * | `rate` | 撞墙时刻 + **5 分钟**（`LOOMY_RATE_LIMIT_COOLDOWN_MS`） | 推理集群**瞬时繁忙**（`metadata.provider_name`，非账号配额）；恢复窗口**不稳定**（观测到约 8 秒 ~ 约 2 分钟，且与请求频率无稳定对应）⇒ 5 分钟取作**保守上界**（issue #249） |
  *
  * ## ⚠️⚠️ `quota` 原先记的是「撞墙时刻 + 24h」—— 真实缺陷（Gitee IKL80H）
  *
@@ -1015,6 +1158,76 @@ export class LoomyAdapter extends LlmAdapter {
   }
 
   /**
+   * ★★ **上游静默改写模型的守卫**（issue #249 问题 2）。
+   *
+   * ## 缺陷形态（报障者真机取证，账号 A 目录只有 `spark-x2.6-low` / `spark-x2.6-4b`）
+   *
+   * | 请求的 model | HTTP | 响应里的 `model` | points_consumed |
+   * |---|---|---|---|
+   * | `deepseek-v4.1-flash-1017` | **200** | **`spark-x2.6-low`** | 1 |
+   * | `qwen3.8-flash` | **200** | **`spark-x2.6-low`** | 1 |
+   *
+   * ⚠️ 被改写成的是「**该账号目录里的第一个 chat 模型**」，不是某个固定 id ——
+   * 账号 A 目录只有 `spark-x2.6-low` / `spark-x2.6-4b`，两次都落到排第一的
+   * `spark-x2.6-low`。别把 `spark-x2.6-low` 当成规则常量。
+   *
+   * 账号 B（目录 12 个模型）请求同样的模型则**原样返回**；积分流水确认**按降级后的
+   * 模型扣分**。⇒ 上游会**静默改写**成该账号目录里的第一个 chat 模型：不改状态码、
+   * 不报错。插件此前**零校验**（{@link rebuildAuthBusinessFailure} 只处理认证业务码，
+   * 其余一律放行）。
+   *
+   * ## 为什么只 warning（不换号、不报错）—— 报障者建议，本轮采纳
+   *
+   * 换号会引入**新语义**：换谁？而且它与限流换号路径混在一起后，「这次失败到底是
+   * 被改写还是被限流」更难推理；被改写大概率**换号也绕不开**（同一模型在别的号上
+   * 可能同样不在目录里）。⇒ 先把事实变成可观测的，行为不变。
+   *
+   * ## 主理人定案（2026-12-16）：保持 warn-only，不进 UI
+   *
+   * 降级只 `ctx.logger.warn`、不换号、不改文案（主理人定：warn-only 足够）。
+   * 若将来要进面板（让用户在本轮看到被降级），需**新开 per-request 用户通知通道**，
+   * 本仓目前没有这样的通道。故本轮**不改任何行为**。
+   *
+   * ## 判据落在哪一帧（不是猜的）
+   *
+   * Loomy 的 chat **恒为 SSE**（请求体固定 `stream: true`），且每帧都是标准
+   * OpenAI chunk、**带顶层 `model` 字段**。两条**独立**依据：
+   *
+   * ① 2026-09-26 协议侦察记录里首帧即 `"model":"spark-x"`
+   * （`docs/superpowers/specs/2026-09-26-loomy-protocol-recon.md` 的「✅ 实测流式响应」）；
+   * ② **报障者 2026-12-16 真机验证**：`loomyad.xunfei.cn` 流式响应的**首帧**即带顶层
+   * `model`（首帧 `keys = id,object,created,model,choices`）⇒ 挂 `onFrame` 的位置正确，
+   * 不再是「只有侦察记录一条依据」。
+   *
+   * 故经共享消费器的 `onFrame` 旁路读它：
+   * Cline 用同一个口子取网关路由元数据，是既有的、被设计过的扩展点。
+   *
+   * ## 三条边界
+   *
+   * 1. **拿不到就不 warn**：帧里没有 `model`、或它不是非空字符串 ⇒ **静默跳过**。
+   *    不为凑校验去猜字段，也不把「未知」说成「被改写」。
+   * 2. **只告警一次**：每帧都带 `model`，逐帧告警会把日志与 UI 刷爆。
+   * 3. **只读不改**：不修改帧、不拦截流（`onFrame` 的回调抛错本来也会被消费器吞掉，
+   *    但本函数根本不会抛）。
+   *
+   * ⚠️ 已知残余：**非 SSE 形态不覆盖**。本家响应恒为 SSE（含错误信封也是 JSON
+   * 分支单独处理），故没有第二处可挂；若将来上游改成非流式，这条守卫需要另加一条腿。
+   */
+  private modelMismatchGuard(requestedModel: string): (frame: Record<string, unknown>) => void {
+    let warned = false
+    return (frame) => {
+      if (warned) return
+      const reported = nonEmptyString(frame.model)
+      if (reported.length === 0 || reported === requestedModel) return
+      warned = true
+      this.options.warn?.(
+        `[loomy] 上游静默改写模型：请求 ${requestedModel}，响应实际为 ${reported}`
+        + '（HTTP 200 且计费按实际模型；本次仅告警，不换号）',
+      )
+    }
+  }
+
+  /**
    * 把 `HTTP 200 + 业务码 100002` 的响应**重建**成一个 `401` 响应，交给既有换号循环。
    *
    * 返回 `undefined` 表示「不是这种形态，原样继续」。
@@ -1323,6 +1536,12 @@ export class LoomyAdapter extends LlmAdapter {
         : {},
     })
 
+    /**
+     * 上游**静默改写模型**的守卫（issue #249 问题 2）。两处 `consumeOpenAiSse`
+     * 调用（换号成功后 / 主路径）共用**同一个**实例 ⇒ 同一次用户请求最多一条告警。
+     */
+    const guardModelRewrite = this.modelMismatchGuard(options.model)
+
     /** 发送一次 chat 请求。 */
     const send = async (token: string): Promise<Response> => {
       try {
@@ -1472,7 +1691,7 @@ export class LoomyAdapter extends LlmAdapter {
        * - **可换**：额度耗尽（14018 / Credits / 积分不足等）、429、认证（401/403）；
        *   **不可换**：其余 4xx（换号无益，按原错误抛）。
        * - **每个账号只试一次**（`tried` 传池）。
-       * - **只有配额 / 限流类才写冷却**（24h / 1h）；**认证类只换号、绝不写标记**
+       * - **只有配额 / 限流类才写冷却**（配额到 UTC+8 自然日终点 / 限流 5 分钟）；**认证类只换号、绝不写标记**
        *   —— 详见 {@link LoomyFailureClass} 记的 2026-10-06 全池被封事故。
        * - **全部试完才报错**，带最后一次的真实原因。
        * - ⚠️ 换到的号**绕过余额选号器**（直接用池的候选凭据）——选号器的
@@ -1485,7 +1704,7 @@ export class LoomyAdapter extends LlmAdapter {
         const tried = new Set<string>()
         if (activeAccountId) tried.add(activeAccountId)
         /**
-         * 给**当前**账号记冷却（配额 24h / 限流 1h），认证类不记。
+         * 给**当前**账号记冷却（配额到 UTC+8 自然日终点 / 限流 5 分钟），认证类不记。
          *
          * ⚠️ 必须**每次失败后立刻调用**（含第一次、也在轮换预算用尽之前），
          * 不能挪到 `for` 循环开头：那样最后一个失败账号永远等不到下一次迭代，
@@ -1504,7 +1723,7 @@ export class LoomyAdapter extends LlmAdapter {
             activeAccountId,
             options.model,
             // ⚠️ 时长按类别算：quota = **UTC+8 当日 24:00**（自然日重置，不是 +24h，
-            //    见 `loomyCooldownResetAtMs` 记的 Gitee IKL80H）；rate = +1h。
+            //    见 `loomyCooldownResetAtMs` 记的 Gitee IKL80H）；rate = +5min（issue #249）。
             loomyCooldownResetAtMs(failureClass),
           )
         }
@@ -1527,6 +1746,7 @@ export class LoomyAdapter extends LlmAdapter {
               label: 'loomy',
               firstTokenTimeoutMs: resolveFirstTokenTimeoutMs(),
               chunkTimeoutMs: resolveChunkTimeoutMs(),
+              onFrame: guardModelRewrite,
               ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
             })
             return
@@ -1538,14 +1758,14 @@ export class LoomyAdapter extends LlmAdapter {
           if (failureClass === 'other') {
             // ⚠️ 附上游追踪头（IKXQMQ）：此前一个响应头都没读，上游把码放头里就永远看不到。
             throw new LlmError(
-              `loomy: ${errorDetail(errorText)}${loomyTraceHeadersOf(response.headers)}`,
+              `loomy: ${errorDetail(errorText)}${loomyRateLimitHint(errorText, status)}${loomyTraceHeadersOf(response.headers)}`,
               httpErrorCode(status),
               { status },
             )
           }
         }
         throw new LlmError(
-          `loomy: 模型 ${options.model} 所有账号均不可用（${errorDetail(errorText)}）${loomyTraceHeadersOf(response.headers)}`,
+          `loomy: 模型 ${options.model} 所有账号均不可用（${errorDetail(errorText)}）${loomyRateLimitHint(errorText, status)}${loomyTraceHeadersOf(response.headers)}`,
           failureClass === 'rate' ? 'RATE_LIMIT'
             : failureClass === 'auth' ? 'AUTH'
               /**
@@ -1569,7 +1789,7 @@ export class LoomyAdapter extends LlmAdapter {
           { status },
         )
       }
-      throw new LlmError(`loomy: ${errorDetail(errorText)}`, httpErrorCode(status), { status })
+      throw new LlmError(`loomy: ${errorDetail(errorText)}${loomyRateLimitHint(errorText, status)}`, httpErrorCode(status), { status })
     }
 
     // ⚠️ 业务失败也可能以 HTTP 200 + SSE 内嵌错误帧返回，由 consumeOpenAiSse 处理。
@@ -1577,6 +1797,7 @@ export class LoomyAdapter extends LlmAdapter {
       label: 'loomy',
       firstTokenTimeoutMs: resolveFirstTokenTimeoutMs(),
       chunkTimeoutMs: resolveChunkTimeoutMs(),
+      onFrame: guardModelRewrite,
       ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
     })
   }

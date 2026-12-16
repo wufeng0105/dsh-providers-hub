@@ -141,6 +141,12 @@ const STYLES = `
    故容器保持透明（与 zcode / officeace 同因：图标自己不透明，再叠白底是多余的）。
    ⚠️ 本文件的样式整体是一个模板字符串 —— 注释里不能出现反引号（会提前终止）。 */
 .dim-jh-providerIcon.codely { background: transparent; }
+/* DevEco Code（华为开发者账号的内置模型通道）：**手绘内联 SVG**（华为蓝圆角方块 +
+   白色尖括号，见 provider-icons.js 的 DEVECO_ICON 注释），容器用白底，与 qurwork /
+   codearts 同款 —— 该 SVG 是 24 方图，在 30px 容器里居中留白，白底让它在深浅两种
+   主题下都保持同一块「白砖」外观、与相邻行一致。
+   ⚠️ 本文件的样式整体是一个模板字符串 —— 注释里不能出现反引号（会提前终止）。 */
+.dim-jh-providerIcon.deveco { background: white; }
 
 /* provider 文案：align dsh-im .dim-channelCopy */
 .dim-jh-providerLabel { min-width: 0; display: grid; }
@@ -2497,7 +2503,7 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  * | 弹窗内宽（500 − 21） | 479px |
  * | **⇒ 本列最大可用** | **161px** |
  *
- * 161px 能放：「位次 10·clover e」(100px) /「位次 1·康娣 戚（无短临积分）」(154px)
+ * 161px 能放：「位次 10·账号 C」 /「位次 1·某某 某（无短临积分）」(154px)
  * 放不下：「位次 11·某个很长的邮箱地址（约 20 字符）」(194px) ⇒ **截断 + tooltip 全文**。
  *
  * ⚠️ 必须 inline-block + 固定 width：行容器是 display:block 的行内流（不是 flex），
@@ -2512,8 +2518,8 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
      
      依据（12px 字号实测）：
        「位次 1 · 」前缀              = 41.0px
-       「康娣 戚（无短临积分）」名字    = 123.6px
-       ⇒ 完整标签「位次 1 · 康娣 戚（无短临积分）」= 168.1px
+       「某某 某（无短临积分）」名字    = 123.6px
+       ⇒ 完整标签「位次 1 · 某某 某（无短临积分）」= 168.1px
        ⇒ 170px 列宽可**完整显示**「（无短临积分）」这 5 个字（余量 1.9px）。
      
      尾段最大需求（总+长/短/临+点号）= 336.2px，

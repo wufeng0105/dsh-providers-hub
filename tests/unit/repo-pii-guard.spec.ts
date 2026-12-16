@@ -47,22 +47,23 @@
  * 需要人工判定；本用例**零依赖、纯形态判定、可直接进 CI**，守住下限。
  */
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { isTracked, readRepoText, REPO_ROOT, trackedFiles } from './repo-files.js'
 
-/** 读取 git 跟踪的文本文件（只看入库文件 —— 未入库的本地文件不算泄露面）。 */
+/**
+ * 读取**入库**的文本文件（只看入库文件 —— 未入库的本地文件不算泄露面）。
+ *
+ * ⚠️ 扫描面收敛在 `./repo-files.ts`（与 `plugin-meta-detail.spec.ts`
+ * 共用同一份实现；本仓明令禁止「一文件两套同义判据」，PR !62）。
+ * 非 git 工作树时该模块**直接抛错**（判据不许在「不知道」时返回「通过」），
+ * 故本文件在那种环境下会红 —— 这是有意为之，见该模块头。
+ */
 function trackedTextFiles(): Array<{ path: string; text: string }> {
-  const list = execFileSync('git', ['ls-files'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  const { files } = trackedFiles({ includeTests: false })
   const out: Array<{ path: string; text: string }> = []
-  for (const path of list.split(/\r?\n/).filter((p) => p.length > 0)) {
-    // ⚠️ 测试目录豁免（见文件头「不拦」）：里面的号码是断言输入。
-    if (path.startsWith('tests/')) continue
-    let text: string
-    try {
-      text = readFileSync(path, 'utf8')
-    } catch {
-      continue   // 二进制或已被删除
-    }
+  for (const path of files) {
+    const text = readRepoText(path)
+    if (text === null) continue   // 二进制或已被删除
     out.push({ path, text })
   }
   return out
@@ -85,15 +86,11 @@ function trackedTextFiles(): Array<{ path: string; text: string }> {
  * —— 见 {@link CREDENTIAL_CONSTRUCTOR_SAMPLES} 白名单。
  */
 function trackedTextFilesIncludingTests(): Array<{ path: string; text: string }> {
-  const list = execFileSync('git', ['ls-files'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  const { files } = trackedFiles({ includeTests: true })
   const out: Array<{ path: string; text: string }> = []
-  for (const path of list.split(/\r?\n/).filter((p) => p.length > 0)) {
-    let text: string
-    try {
-      text = readFileSync(path, 'utf8')
-    } catch {
-      continue
-    }
+  for (const path of files) {
+    const text = readRepoText(path)
+    if (text === null) continue
     out.push({ path, text })
   }
   return out
@@ -155,8 +152,8 @@ const JWT_TOKEN = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,
  * 赋一个高熵字符串**：
  *
  * ```
- * accessKeySecret: 'zsak6eadrbawz683wf5r3m2snrwj868r'   ← 讯飞 AK 的 secret
- * refresh_token:  'tmgEeM2rd9ybYoWpXl8JqUfvK'            ← WorkOS refresh token
+ * accessKeySecret: '<16 位以上的随机串——原值 2026-12-15 清除>'   ← 讯飞 AK 的 secret
+ * refresh_token:  '<16 位以上的随机串——原值 2026-12-15 清除>'   ← WorkOS refresh token
  * appKey:         '38d2391985e2369a5fb8227d8e6cd5e5'      ← AutoClaw 静态 appKey
  * client_secret:  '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'   ← Google OAuth client secret
  * ```
@@ -277,17 +274,9 @@ const CREDENTIAL_CONSTRUCTOR_SAMPLES: ReadonlySet<string> = new Set([
   // - AutoClaw 的静态 appKey（随智谱桌面端分发）
   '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',
   '38d2391985e2369a5fb8227d8e6cd5e5',
-  // ⚠️⚠️ **待决策的真实凭据**（2026-10-21 审计发现，**已入库且公开可检索**）——
-  // 详见 `docs/agent-notes/protocol-wire.md` 的「凭据入库登记」一节。
-  //
-  // ⚠️ 这两条**不是**构造样例，是真实抓取值。放在白名单里是因为
-  // **仓库所有者已明确决定保留**（Loomy 那条有完整的决策记录，见本地
-  // `docs/loomy-protocol-notes.md`；Cline 那条是 WorkOS refresh_token）。
-  //
-  // ⚠️ **每一条都在这里显式登记**（而不是用启发式放过）—— 这样将来任何
-  // **新的**真实凭据都会当场变红，而这两条是「已知的、已决策的」。
-  'zsak6eadrbawz683wf5r3m2snrwj868r',  // 讯飞 Loomy AccessKeySecret
-  'tmgEeM2rd9ybYoWpXl8JqUfvK',         // Cline WorkOS refresh_token
+  // 2026-12-15 已清除原值，条目移除：讯飞 Loomy AccessKeySecret 与 Cline WorkOS
+  // refresh_token 曾在此逐条登记（当时的所有者决定是保留）；原值已从全仓移除，
+  // 登记失去对象。详见 `docs/agent-notes/protocol-wire.md` 的「凭据入库登记」。
   // ⚠️ **PR #3（codely）新增的两个测试夹具**（2026-10-22 合并审计补登记）。
   //    它们在 `codely-adapter.spec.ts:40-41` 与 `codely-checkin.spec.ts:24-25` 里，
   //    值形如 `access-token-abc` / `refresh-token-abc` —— **明显构造**（`-abc` 后缀），
@@ -304,6 +293,18 @@ const CREDENTIAL_CONSTRUCTOR_SAMPLES: ReadonlySet<string> = new Set([
   // ⚠️ 不用「含 `_test_` 就放过」这类启发式 —— 那会让真凭据起个 `mmoat_test_`
   // 前缀就溜过去。按本仓纪律**逐条登记**。
   'mmoat_test_token',
+  // ⚠️ **DevEco Code 单测的构造样例**（2026-12-15 合并审计补登记，PR #246）。
+  //
+  // 两条都在测试夹具的 `access_token` 位置上：
+  // `credits-runtime-parity.spec.ts` 用 `deveco` 账号的凭据跑「积分查表分派」，
+  // `deveco-credits.spec.ts` 的 `CREDENTIAL` 就是它，且**同一文件第 42 行**
+  // 逐字断言 `Authorization: Bearer <它>` —— 即这个字符串是**被断言的主体**，
+  // 不是「从某处抄来的真实 token」。
+  //
+  // `deveco-` 前缀 + 全小写字母、零随机性 ⇒ 与上面 `access-token-abc` /
+  // `mmoat_test_token` 同性质。按本仓纪律**逐条登记**，不用「含 test 就放过」。
+  'deveco-balance-test',
+  'deveco-access-test',
 ])
 
 /** 构造示例号码白名单（见文件头）。 */
@@ -311,7 +312,7 @@ const CONSTRUCTOR_SAMPLES: ReadonlySet<string> = new Set([
   // ⚠️ `13999991100` —— 2026-10-21 审计换上去的：原先那条 `13011111100`
   // **是真实号码**（文档同段写着「实测四个真实账号」+「发现 `nickname` 在这里是
   // **完整号码**」）⇒ 换成了**尾号相同（1100）、前段明显是占位（9999）**的等长值
-  // ⇒ 依赖尾号的断言（`RaccoonAva (1100)` 之类）**逐字不变**。
+  // ⇒ 依赖尾号的断言（`账号 A (1100)` 之类）**逐字不变**。
   '13999991100',
   '13011112222',
   '13800000000',
@@ -358,6 +359,54 @@ describe('仓库内不得残留真实个人敏感信息', () => {
     // 真实缺陷：gemini-credits.ts 的「实测第二个 Google 账号」、
     // zcode-auth.ts 的 issue 原文引用。
     expect(hits, '发现真实邮箱，改成 <账号已脱敏> 之类的措辞').toEqual([])
+  })
+
+  /**
+   * ★★ **扫描面必须与 `git ls-files` 逐字一致**（评审 #194 第四版补）。
+   *
+   * ## 为什么必须是一条「相等」守卫
+   *
+   * 现有 `FILES.length > 200` 只防「空面」——它挡不住 v3 那种
+   * 「fs 遍历 + gitignore 近似」（实测 1341 个文件）的**降级世代复活**：
+   * 近似集合数量足够大、`README.md` 也在，于是上面两条照样全绿，
+   * 但 force-add 的 `docs/audit/*` 与 `scripts/*` 已经漏扫（详见 repo-files.ts 头）。
+   *
+   * ⇒ 这里在测试里**现算**一份 `git ls-files` 基准，与 `trackedFiles()` 结果
+   *    做集合相等 + 长度相等断言：任何「接近但不等于」的实现都会红。
+   */
+  it('★★ 扫描面与 git ls-files 逐字一致（禁止降级成近似扫描）', () => {
+    const raw = execFileSync('git', ['ls-files', '-z'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    })
+    const baseline = raw.split('\0').filter((p) => p.length > 0).map((p) => p.split('\\').join('/'))
+    const actual = trackedFiles({ includeTests: true }).files
+    expect([...actual].sort(), '扫描面必须与 git ls-files 逐字一致').toEqual([...baseline].sort())
+    expect(new Set(actual), '不得有重复项或缺失项').toEqual(new Set(baseline))
+    expect(actual).toHaveLength(baseline.length)
+  })
+
+  /**
+   * ★★ **判文本用 NUL 字节，不得换回扩展名白名单**（评审 #194 第四版补）。
+   *
+   * `.gitignore` / `LICENSE` 这类没有扩展名的文本、`.idea/misc.xml` 这类
+   * 非常规目录、`.d.mts` 这类特殊扩展名，恰恰最该被扫。把 NUL 判定换成
+   * 扩展名白名单后它们会悄悄从扫描面消失 —— 这里逐个点名锁死。
+   */
+  it('★★ 无扩展名/特殊扩展名文件在扫描面里且可按文本读取（NUL 判据，不是白名单）', () => {
+    const { files } = trackedFiles({ includeTests: true })
+    const required = [
+      '.gitignore',
+      '.gitattributes',
+      'LICENSE',
+      '.idea/misc.xml',
+      'plugin-src/client/registration-id-check.d.mts',
+    ]
+    for (const path of required) {
+      expect(files, `${path} 必须在 trackedFiles() 结果里`).toContain(path)
+      expect(readRepoText(path), `${path} 必须能被当作文本读出（不是二进制/被白名单排除）`).not.toBeNull()
+    }
   })
 
   it('扫描面本身是有效的（否则上面两条是同义反复）', () => {
@@ -506,8 +555,9 @@ describe('仓库内不得残留真实个人敏感信息', () => {
    * 不会因为「内容里正好没敏感词」而放行。
    */
   it('★★ 机器本地的会话导出目录不得入库（导出与自己的聊天记录都是私人数据）', () => {
-    const list = execFileSync('git', ['ls-files'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    const tracked = list.split(/\r?\n/).filter((p) => p.length > 0)
+    // ⚠️ 扫描面走共享实现（`./repo-files.ts`）：唯一判据 = `git ls-files`（权威）。
+    //    非 git 工作树时该模块直接抛错 —— 判据不许在「不知道」时返回「通过」。
+    const { files: tracked } = trackedFiles({ includeTests: true })
     // ⚠️ 判据是「目录名 + auto-saves」的组合，不是某一个具体渠道名
     //    （否则换个客户端就又漏了）。
     const offenders = tracked.filter((p) => /(^|\/)(\.?[a-z0-9-]*cli|agent|client)?\/?auto-saves\//i.test(p)
@@ -542,7 +592,10 @@ describe('仓库内不得残留真实个人敏感信息', () => {
     // 归因要能分开；否则删掉 oc_sk_ 判据时这条自证仍绿 ⇒ 假绿）
     expect('oc_sk_1a2b3c4d5e6f_A1b2C3d4E5f6G7h8'.match(SK_STYLE_KEY)).toBeNull()
     expect('eyJhbGciOiJSUzI1NiIs.eyJzdWIiOiIxIn0.abcdef'.match(JWT_TOKEN)).not.toBeNull()
-    expect('accessKeySecret: \'zsak6eadrbawz683wf5r3m2snrwj868r\''.match(CREDENTIAL_ASSIGNMENT)).not.toBeNull()
+    // ⚠️ 2026-12-15：原样例用的是**已清除的真实 secret** —— 改为运行期拼装
+    //    （与下面 hex 那条同一手法），判据仍自证有牙，而真实值不再入库。
+    const credSample = 'A1b2C3d4E5f6G7h8J9k0'
+    expect(`accessKeySecret: '${credSample}'`.match(CREDENTIAL_ASSIGNMENT)).not.toBeNull()
     // ⚠️ 2026-11-10 新增的身份标识判据也必须自证有牙（并且不能反过来打 `uuid`）：
     //    真实泄漏的形状是 `openid: '<32 hex>'` / `guid: '<32 hex>'`。
     // ⚠️ 样例本身**不能**以 `<字段名>: '<32 hex>'` 的形状出现在本文件里，

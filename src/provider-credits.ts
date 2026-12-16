@@ -36,6 +36,10 @@
  *  （含 HTTP 状态码与错误体摘要），压成笼统一句会丢掉唯一有用的线索。
  * - `accio`：三条失败路径的**用户动作完全不同**（未登录 / 一般查询失败 /
  *   响应里没有余额字段），而 `fetchAccioBalanceDetailed` 自己给得出这三句。
+ * - `buddy` / `workbuddy`：401/403 往往是**服务端撤销了会话**（网关回 HTML
+ *   错误页，真因在 `WWW-Authenticate` 的 `error_description` 里）—— 必须
+ *   提示「凭据已失效，请重新登录」，笼统一句「余额查询失败」会让用户反复
+ *   刷新而不知道该重登。
  *
  * 故这些渠道给 `fetchBalanceDetailed`，文案由实现自己负责。
  * **绝不允许把「查不到」写成 0**（0 是「已用光」的语义）。
@@ -108,7 +112,7 @@ import { fetchZcodeBalance, type ZcodeBalanceResult } from './zcode-upstream.js'
 import {
   claimDailyCheckin,
   fetchCheckinStatus,
-  fetchCreditBalance,
+  fetchCreditBalanceDetailed,
   type CheckinStatus,
   type ClaimOutcome,
   type CreditBalance,
@@ -145,6 +149,9 @@ import { BAIZHI } from './baizhi-product.js'
 // ⚠️ QuWork（2026-12-08）：积分在账号域 `llm.rrzu.com`，与模型网关不同域。
 import { fetchQurworkBalanceDetailed } from './qurwork-credits.js'
 import type { QurworkCredential } from './qurwork.js'
+import { DEVECO } from './deveco-product.js'
+import { fetchDevecoCreditBalance } from './deveco-credits.js'
+import type { DevecoCredential } from './deveco.js'
 import type { MonkeycodeCredential } from './monkeycode.js'
 import { MONKEYCODE, MONKEYCODE_INTL } from './monkeycode-product.js'
 
@@ -226,6 +233,8 @@ export interface ProviderCreditsDeps {
    * ⚠️ 同样必须**惰性**调用（按 `accountId` 现取）：账号可能随时在面板里改代理。
    */
   readonly minimaxIntlFetchFor?: (accountId: string) => typeof fetch
+  /** DevEco Code 的按账号传输层（积分端点需与代理 / 账号网络配置一致）。 */
+  readonly devecoFetchFor?: (accountId: string) => typeof fetch
 }
 
 /**
@@ -1087,8 +1096,15 @@ export function createProviderCredits(
     },
 
     buddy: {
-      fetchBalance: (credential, call) =>
-        fetchCreditBalance(
+      /**
+       * ⚠️ 用 `fetchBalanceDetailed`：`fetchBalance` 的 `null` 会被共享骨架统一
+       * 补一句「余额查询失败（余额查询失败）」，把真实原因吞掉。本家的 401/403
+       * 是**服务端撤销了会话**（`WWW-Authenticate` 的 `error_description` 里写着
+       * 「Session has been revoked, please login again」），必须让用户看到
+       * 「凭据已失效、请重新登录」而不是一句泛化失败。
+       */
+      fetchBalanceDetailed: async (credential, call) =>
+        fetchCreditBalanceDetailed(
           credential as BuddyCredential,
           CODEBUDDY,
           getChannelFetcher(CODEBUDDY.id, call?.accountId ?? ''),
@@ -1151,8 +1167,12 @@ export function createProviderCredits(
      * 悬空不动的话，「领取失败却建了会话」这条副作用链没有任何守卫钉住。
      */
     workbuddy: {
-      fetchBalance: (credential, call) =>
-        fetchCreditBalance(
+      /**
+       * 与 buddy 同款用 `fetchBalanceDetailed`：两站共用 `credits.ts` 的同一份
+       * 原语与网关形态，401/403 的真实原因（`WWW-Authenticate` 的说明）要透出。
+       */
+      fetchBalanceDetailed: async (credential, call) =>
+        fetchCreditBalanceDetailed(
           credential as BuddyCredential,
           WORKBUDDY,
           getChannelFetcher(WORKBUDDY.id, call?.accountId ?? ''),
@@ -1411,6 +1431,20 @@ export function createProviderCredits(
           { warn: call.warn },
         ),
       precheckStatus: false,
+    },
+    /**
+     * DevEco Code（华为 DevEco Studio 内置模型通道）。
+     *
+     * 第一方客户端有内部积分端点；响应 schema 尚非公开契约，失败保留为可读错误。
+     */
+    deveco: {
+      fetchBalanceDetailed: (credential, call) => fetchDevecoCreditBalance(
+        credential as DevecoCredential,
+        DEVECO,
+        call?.accountId !== undefined
+          ? deps.devecoFetchFor?.(call.accountId)
+          : undefined,
+      ),
     },
     /**
      * QuWork（2026-12-08，本 fork 独有）。

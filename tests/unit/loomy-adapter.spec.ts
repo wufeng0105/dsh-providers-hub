@@ -4,7 +4,7 @@ import { mergeLoomyRemoteCatalogs, LoomyAdapter, classifyLoomyFailure, loomyCool
 import { classifyRaccoonFailure } from '../../src/raccoon-adapter.js'
 import { LOOMY, loomyContextWindow } from '../../src/loomy-product.js'
 import { allAccountsRateLimitedForModel } from '../../src/account-pool.js'
-import { isLoomyAuthBusinessCode, LOOMY_PROBE_BACKOFF_MS } from '../../src/loomy-adapter.js'
+import { isLoomyAuthBusinessCode, LOOMY_PROBE_BACKOFF_MS, loomyRateLimitHint, parseLoomyUpstreamError } from '../../src/loomy-adapter.js'
 import { nextUtc8DayStartMs } from '../../src/model-queue.js'
 import type { LoomyCredential } from '../../src/loomy.js'
 
@@ -1207,8 +1207,9 @@ describe('LoomyAdapter 额度冷却的终点（IKL80H：自然日 vs +24h）', (
     expect(loomyCooldownResetAtMs('quota', midnight) - midnight).toBe(24 * 3_600_000)
   })
 
-  it('rate 仍是撞墙时刻 + 1 小时（本次改动不影响频率类）', () => {
-    expect(loomyCooldownResetAtMs('rate', T_EXHAUST) - T_EXHAUST).toBe(3_600_000)
+  it('rate 是撞墙时刻 + 5 分钟（issue #249 修订：原为 1 小时；5 分钟是保守上界，恢复窗口不稳定）', () => {
+    expect(loomyCooldownResetAtMs('rate', T_EXHAUST) - T_EXHAUST).toBe(5 * 60_000)
+    expect(loomyCooldownResetAtMs('rate', T_EXHAUST) - T_EXHAUST).not.toBe(3_600_000)
   })
 
   it('★★ 适配器写下的标记 = 自然日终点（注入时钟跑真实失败路径，端到端）', async () => {
@@ -1974,8 +1975,10 @@ describe('★★ 探测针对本轮凭据，而非池默认号（审计 E-2）',
  * ★★★ 多账号目录取并集（GitHub #207）。
  *
  * 缺陷：目录只拉「手动顺序第一个账号」的 ⇒ 第二账号独有的模型永久选不到
- * （真机：两账号 10 vs 2 条，差集 2 个；且**两个账号互调对方独有的模型全部 200 OK**
- * ⇒ 并集即可，**不需要**按目录过滤选号，否则会把可用的组合凭空砍掉）。
+ * （真机：两账号 10 vs 2 条，差集 2 个）。
+ * ⚠️ 「互调 200 OK ⇒ 目录 ≠ 可用性」的旧结论已被 #249 推翻（那次只看 HTTP 200；
+ * 带响应 `model` 的取证显示目录外请求会被**静默改写**）。并集仍照做；选号改为
+ * 「**优先**目录含该模型的账号」（非严格过滤，见 loomy-account-catalog-priority.spec.ts）。
  */
 describe('★★★ mergeLoomyRemoteCatalogs：多账号目录并集（issue #207）', () => {
   const mk = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -2004,5 +2007,258 @@ describe('★★★ mergeLoomyRemoteCatalogs：多账号目录并集（issue #20
     expect(mergeLoomyRemoteCatalogs([]).length).toBe(0)
     expect(mergeLoomyRemoteCatalogs([[], []]).length).toBe(0)
     expect(mergeLoomyRemoteCatalogs([[], [mk('x')], []]).map((m: { id: string }) => m.id)).toEqual(['x'])
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// issue #249 问题 1：429 冷却从 1h 降到 5min，并把上游集群信息带进文案
+// ─────────────────────────────────────────────────────────────────────────────
+/**
+ * ## 报障者取证（本轮独立复核的对象，不是照抄的结论）
+ *
+ * - 报文逐字（`metadata.provider_name` 是关键：说明是**上游集群繁忙**，非账号配额）：
+ *   `{"error":{"message":"模型服务当前繁忙，请稍候","type":"rate_limit_error",
+ *   "param":null,"code":429,"metadata":{"provider_name":"iflytek-spark-loomy-2"}}}`
+ * - 旧代码：`LOOMY_RATE_LIMIT_COOLDOWN_MS = 3_600_000` ⇒ 撞一次 429 白丢约 58 分钟。
+ * - ⚠️ **恢复窗口不稳定**（2026-12-16 报障者复测）：既观测到约 8 秒即恢复、也观测到
+ *   约 2 分钟，且与请求频率无稳定对应（零间隔 8 发零 429，8 秒间隔第 1 发就撞上）
+ *   ⇒ 5 分钟是**保守上界**，不是「实测恢复时间」。本文件里 `T_HIT + 2 * 60_000`
+ *   只是**冷却期内的取样时刻**（2 < 5），不是在断言「2 分钟就恢复」。
+ *
+ * ## 本轮复核到的事实
+ *
+ * `classifyLoomyFailure` 对 429 返回 `rate` ⇒ `recordsLoomyRateLimit` 为真 ⇒
+ * `loomyCooldownResetAtMs('rate')` 写 `now + 1h`。分类**正确**，错的是时长。
+ */
+describe('Loomy 429 冷却时长与文案（issue #249 问题 1）', () => {
+  /** 撞墙时刻（固定值；与自然日无关，rate 类是相对时长）。 */
+  const T_HIT = Date.parse('2026-12-15T02:00:00.000Z')
+
+  /** 报障者真机取证的 429 报文（逐字照抄）。 */
+  const RATE_LIMIT_BODY = JSON.stringify({
+    error: {
+      message: '模型服务当前繁忙，请稍候',
+      type: 'rate_limit_error',
+      param: null,
+      code: 429,
+      metadata: { provider_name: 'iflytek-spark-loomy-2' },
+    },
+  })
+
+  it('★ rate 的冷却终点 = 撞墙时刻 + 5 分钟（不是 1 小时）', () => {
+    expect(loomyCooldownResetAtMs('rate', T_HIT) - T_HIT).toBe(5 * 60_000)
+    expect(loomyCooldownResetAtMs('rate', T_HIT) - T_HIT).not.toBe(3_600_000)
+  })
+
+  /**
+   * 「5 分钟后重新参与选号」+ **反向对照**。
+   *
+   * 只断言「5 分钟后不再受限」是可能恒真的（判据整体失效也会通过）；故同一格
+   * 里同时要求：① 冷却期内（撞墙后 2 分钟）**仍**受限；② 若退回 1 小时，同一
+   * 时刻**必须还**受限 —— 后者就是变异体的行为，证明第一格不是同义反复。
+   */
+  it('★ 5 分钟后该号该模型重新参与选号（冷却期内仍排除 + 1h 变异体仍受限）', () => {
+    const pool = (resetAtMs: number) => [
+      { id: 'loomy-A', provider: 'loomy', enabled: true, modelRateLimits: { 'MiniMax-M3': resetAtMs } },
+    ] as never
+
+    const resetAt = loomyCooldownResetAtMs('rate', T_HIT)
+    // 冷却期内（撞墙后 2 分钟）：仍判「全部账号限流」。
+    expect(allAccountsRateLimitedForModel(pool(resetAt), 'MiniMax-M3', T_HIT + 2 * 60_000)).toBeDefined()
+    // 冷却期满（5 分钟 + 1ms）：重新可选。
+    expect(allAccountsRateLimitedForModel(pool(resetAt), 'MiniMax-M3', T_HIT + 5 * 60_000 + 1)).toBeUndefined()
+    // 反向对照（= 变异体「写回 1 小时」）：同一时刻必须**仍**受限。
+    expect(
+      allAccountsRateLimitedForModel(pool(T_HIT + 3_600_000), 'MiniMax-M3', T_HIT + 5 * 60_000 + 1),
+    ).toBeDefined()
+  })
+
+  /**
+   * ★★ 端到端：注入时钟跑**真实 429 失败路径**，断言池里写下的标记就是 +5min。
+   *
+   * 与上面两格的分工：那两格测纯函数与选号判据，这一格测「适配器真的把那个值写进去了」
+   * —— 只改常量而忘了改调用点（或反之）会让纯函数格通过、这一格变红。
+   */
+  it('★★ 适配器写下的标记 = 撞墙时刻 + 5 分钟（真实 429 路径）', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(T_HIT)
+    try {
+      const marks: number[] = []
+      const pool = {
+        updateModelRateLimit: async (_a: string, _m: string, resetAtMs: number) => { marks.push(resetAtMs) },
+        getAvailableAccount: async () => null,
+        findAccountIdByCredential: async () => 'loomy-A',
+      }
+      const adapter = makeAdapter({
+        resolveCredential: async () => CRED,
+        accountPool: pool as never,
+        fetchImpl: (async () => new Response(RATE_LIMIT_BODY, {
+          status: 429, headers: { 'content-type': 'application/json' },
+        })) as unknown as typeof fetch,
+      })
+      const error = await adapter.stream({
+        provider: 'loomy', model: 'MiniMax-M3', messages: [{ role: 'user', content: 'hi' }],
+      } as never).next().then(() => null).catch((e: unknown) => e)
+
+      expect(marks).toHaveLength(1)
+      expect(marks[0]! - T_HIT).toBe(5 * 60_000)
+      expect(marks[0]! - T_HIT).not.toBe(3_600_000)
+      // 文案必须说清「是上游在忙」，而不是让用户去怀疑自己的账号。
+      expect(error).toBeInstanceOf(Error)
+      const message = (error as Error).message
+      expect(message).toContain('iflytek-spark-loomy-2')
+      expect(message).toContain('模型服务当前繁忙')
+      expect(message).toContain('非本账号额度问题')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  /** 非换号路径（无账号池）同样要带上游信息 —— 两条抛错点都得带。 */
+  it('★ 无账号池的 429 路径文案也带 provider_name 与上游原话', async () => {
+    const adapter = makeAdapter({
+      resolveCredential: async () => CRED,
+      fetchImpl: (async () => new Response(RATE_LIMIT_BODY, {
+        status: 429, headers: { 'content-type': 'application/json' },
+      })) as unknown as typeof fetch,
+    })
+    const error = await adapter.stream({
+      provider: 'loomy', model: 'MiniMax-M3', messages: [{ role: 'user', content: 'hi' }],
+    } as never).next().then(() => null).catch((e: unknown) => e)
+    const message = (error as Error).message
+    expect(message).toContain('iflytek-spark-loomy-2')
+    expect(message).toContain('模型服务当前繁忙')
+    expect(message).toContain('5 分钟')
+  })
+
+  /**
+   * ★ 报文缺字段的容错：**不崩、不把 `[object Object]` 写进文案**。
+   *
+   * 报障者的报文里 `metadata.provider_name` 是**字符串**；但上游随时可能改成
+   * 嵌套对象或干脆不下发。这条用例锁的是「拿不到就退化成可读的一小段」，
+   * 而不是抛错或输出垃圾。
+   */
+  it('★ metadata 缺失 / provider_name 是嵌套对象 / 非 JSON ⇒ 不崩且文案仍可读', () => {
+    // 缺 metadata
+    expect(loomyRateLimitHint('{"error":{"message":"繁忙"}}', 429))
+      .toContain('上游集群繁忙，非本账号额度问题')
+    // provider_name 是嵌套对象：绝不能出现 [object Object]
+    const nested = loomyRateLimitHint(
+      JSON.stringify({ error: { message: '繁忙', metadata: { provider_name: { cluster: 'x' } } } }), 429,
+    )
+    expect(nested).not.toContain('[object Object]')
+    expect(nested).toContain('非本账号额度问题')
+    // 根本不是 JSON（HTML 网关页）
+    const html = loomyRateLimitHint('<html>504 Gateway Time-out</html>', 429)
+    expect(html).toContain('非本账号额度问题')
+    expect(html).not.toContain('上游集群：')
+    // 非 429 一律不加提示（本提示只服务于「上游集群繁忙」）
+    expect(loomyRateLimitHint(RATE_LIMIT_BODY, 500)).toBe('')
+    expect(loomyRateLimitHint(RATE_LIMIT_BODY, 402)).toBe('')
+  })
+
+  it('parseLoomyUpstreamError：逐字段容错（缺失 / 非字符串 / 字符串 error 形态）', () => {
+    expect(parseLoomyUpstreamError(RATE_LIMIT_BODY))
+      .toEqual({ message: '模型服务当前繁忙，请稍候', providerName: 'iflytek-spark-loomy-2' })
+    expect(parseLoomyUpstreamError('')).toEqual({ message: '', providerName: '' })
+    expect(parseLoomyUpstreamError('not json')).toEqual({ message: '', providerName: '' })
+    expect(parseLoomyUpstreamError('{"error":"文本形态的 error"}'))
+      .toEqual({ message: '文本形态的 error', providerName: '' })
+    expect(parseLoomyUpstreamError('{"error":{"metadata":"nah"}}'))
+      .toEqual({ message: '', providerName: '' })
+    expect(parseLoomyUpstreamError('{"error":{"metadata":{"provider_name":42}}}'))
+      .toEqual({ message: '', providerName: '' })
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// issue #249 问题 2：上游静默改写模型时记 warning
+// ─────────────────────────────────────────────────────────────────────────────
+/**
+ * ## 报障者取证（账号 A 目录只有 `spark-x2.6-low` / `spark-x2.6-4b`）
+ *
+ * | 请求的 model | HTTP | 响应里的 `model` | points_consumed |
+ * |---|---|---|---|
+ * | `deepseek-v4.1-flash-1017` | **200** | **`spark-x2.6-low`** | 1 |
+ * | `qwen3.8-flash` | **200** | **`spark-x2.6-low`** | 1 |
+ *
+ * 账号 B（目录 12 个）请求同样的模型则原样返回；积分按**降级后**的模型扣。
+ *
+ * ## 本轮独立复核到的事实
+ *
+ * `src/loomy-adapter.ts` 的响应处理只有 `rebuildAuthBusinessFailure`（只认认证
+ * 业务码，其余 `return rebuiltOk()` 放行），**全仓没有任何地方比对响应 model**
+ * （`responseModel` / `actualModel` / `model !== options.model` 零命中）。
+ *
+ * ## 判据为什么可信（不是猜字段）
+ *
+ * Loomy chat 恒 `stream: true`，而协议侦察的**实测流式响应**首帧即
+ * `"model":"spark-x"`（`docs/superpowers/specs/2026-09-26-loomy-protocol-recon.md`）。
+ * 守卫挂在共享消费器的 `onFrame` 旁路（Cline 用同一个口子取网关路由元数据）。
+ * ⚠️ 若某次帧里**没有** `model`，按「拿不到」跳过 —— 见第三条用例。
+ */
+describe('Loomy 上游静默改写模型的告警（issue #249 问题 2）', () => {
+  /** 造一个带/不带 `model` 字段的标准 OpenAI chunk（照协议侦察的实测形态）。 */
+  function sseFrame(model?: string): Response {
+    const frame: Record<string, unknown> = {
+      id: 'cht000db329@dx1a0d9e557d529c4503',
+      object: 'chat.completion.chunk',
+      created: 1790362081,
+      choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }],
+    }
+    if (model !== undefined) frame.model = model
+    return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, {
+      status: 200, headers: { 'content-type': 'text/event-stream' },
+    })
+  }
+
+  /** 跑一次完整 stream，返回**只属于本守卫**的告警（避免被别的 warn 干扰）。 */
+  async function rewrittenWarns(requested: string, makeResponse: () => Response): Promise<string[]> {
+    const warn = vi.fn()
+    const adapter = makeAdapter({ warn, fetchImpl: (async () => makeResponse()) as unknown as typeof fetch })
+    for await (const _chunk of adapter.stream({
+      provider: 'loomy', model: requested, messages: [{ role: 'user', content: 'hi' }],
+    } as never)) {
+      // 只为把请求跑完
+    }
+    return warn.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.includes('静默改写模型'))
+  }
+
+  it('★ 响应 model ≠ 请求 model ⇒ 有 warning，且内容含两个模型名', async () => {
+    const warns = await rewrittenWarns('deepseek-v4.1-flash-1017', () => sseFrame('spark-x2.6-low'))
+    expect(warns).toHaveLength(1)
+    expect(warns[0]).toContain('deepseek-v4.1-flash-1017')
+    expect(warns[0]).toContain('spark-x2.6-low')
+  })
+
+  it('★ 响应 model == 请求 model ⇒ 无 warning（防误报）', async () => {
+    expect(await rewrittenWarns('spark-x2.6-low', () => sseFrame('spark-x2.6-low'))).toHaveLength(0)
+  })
+
+  /**
+   * ★ 响应**没有** `model` 字段 ⇒ 不 warn、不崩。
+   *
+   * 这是刻意的一侧：拿不到就如实跳过，绝不为凑校验去猜字段、也不把「未知」
+   * 报成「被改写」。同时锁住「帧里少字段不会让 stream 抛错」。
+   */
+  it('★ 响应没有 model 字段 ⇒ 不 warn、不崩', async () => {
+    expect(await rewrittenWarns('spark-x2.6-low', () => sseFrame())).toHaveLength(0)
+  })
+
+  /** 每帧都带 `model`（实测如此）⇒ 不一致时必须**只告警一次**，否则日志被刷爆。 */
+  it('★ 多帧都不一致 ⇒ 只告警一次', async () => {
+    const frames = [1, 2, 3]
+      .map(() => `data: ${JSON.stringify({
+        object: 'chat.completion.chunk',
+        model: 'spark-x2.6-low',
+        choices: [{ index: 0, delta: { content: 'x' } }],
+      })}\n\n`)
+      .join('')
+    const warns = await rewrittenWarns('qwen3.8-flash', () => new Response(`${frames}data: [DONE]\n\n`, {
+      status: 200, headers: { 'content-type': 'text/event-stream' },
+    }))
+    expect(warns).toHaveLength(1)
   })
 })

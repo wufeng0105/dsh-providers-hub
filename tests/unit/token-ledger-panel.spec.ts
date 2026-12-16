@@ -147,8 +147,8 @@ describe('账号维度（第 2 期）', () => {
  */
 describe('账号显示名 · nameMap 优先级与回落', () => {
   it('nameMap 命中 ⇒ 用映射里的名字（昵称）', () => {
-    const names = new Map([['qodercn-c5a414d5', 'M籾 959']])
-    expect(accountLabel('qodercn-c5a414d5', names)).toBe('M籾 959')
+    const names = new Map([['qodercn-00000000', '账号 B']])
+    expect(accountLabel('qodercn-00000000', names)).toBe('账号 B')
   })
 
   it('nameMap 未命中 ⇒ 回落 id（账号删了但账本还有历史，这是对的）', () => {
@@ -194,7 +194,7 @@ describe('账号显示名 · nameMap 优先级与回落', () => {
   it('★ buildAccountNameMap：nickname 优先于 accountName，都没有则不进映射', () => {
     const map = buildAccountNameMap([
       { id: 'a', nickname: '用户备注', accountName: 'upstream-name' },
-      { id: 'b', nickname: '', accountName: 'mylzscy4' },
+      { id: 'b', nickname: '', accountName: 'account-name-a' },
       { id: 'c', nickname: '', accountName: '' },
       { id: 'd' },
       { id: '', nickname: '没有 id' },
@@ -205,7 +205,7 @@ describe('账号显示名 · nameMap 优先级与回落', () => {
     ])
     expect(map.get('a')).toBe('用户备注')
     // nickname 空串**不是**名字 ⇒ 用 accountName（真实姓名）
-    expect(map.get('b')).toBe('mylzscy4')
+    expect(map.get('b')).toBe('account-name-a')
     // 两者都没有 ⇒ 不进映射（让 accountLabel 回落 id，而不是渲染空白）
     expect(map.has('c')).toBe(false)
     expect(map.has('d')).toBe(false)
@@ -219,11 +219,11 @@ describe('账号显示名 · nameMap 优先级与回落', () => {
     // `accountName`（宿主从凭据里读出的上游真实用户名）⇒ 账号列变成一片空白。
     const map = buildAccountNameMap([
       { id: 'a', nickname: '   ', accountName: 'upstream-name' },
-      { id: 'b', nickname: '\t\n ', accountName: 'mylzscy4' },
+      { id: 'b', nickname: '\t\n ', accountName: 'account-name-a' },
       { id: 'c', nickname: '   ', accountName: '   ' },
     ])
     expect(map.get('a')).toBe('upstream-name')
-    expect(map.get('b')).toBe('mylzscy4')
+    expect(map.get('b')).toBe('account-name-a')
     // 两者都是空白 ⇒ 不进映射（让 accountLabel 回落 id）
     expect(map.has('c')).toBe(false)
     expect(map.size).toBe(2)
@@ -1021,7 +1021,7 @@ describe('单模型合并 · 实现唯一性（历史日树必须复用，不许
     // 空串仍是「未归属」（明细路径的形态，既有契约不许改）
     expect(accountLabel('')).toBe('未归属')
     // 正常 id 不受影响
-    expect(accountLabel('qodercn-c5a414d5')).toBe('qodercn-c5a414d5')
+    expect(accountLabel('qodercn-00000000')).toBe('qodercn-00000000')
     // nameMap 里若有 '-' 的映射也不该覆盖哨兵语义
     expect(accountLabel('-', new Map([['-', '不该显示']]))).toBe('（未知帐号）')
   })

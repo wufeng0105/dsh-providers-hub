@@ -166,12 +166,12 @@ const SNAPSHOT = {
           totals: { requests: 2, totalTokens: 200 },
           accounts: [
             {
-              accountId: 'qodercn-c5a414d5',
+              accountId: 'qodercn-00000000',
               totals: { requests: 1, totalTokens: 100 },
               models: [{ model: 'dfmodel', requests: 1, totalTokens: 100 }],
             },
             {
-              accountId: 'qodercn-f01648a6',
+              accountId: 'qodercn-11111111',
               totals: { requests: 1, totalTokens: 100 },
               models: [{ model: 'qmodel_38max', requests: 1, totalTokens: 100 }],
             },
@@ -190,7 +190,7 @@ const SNAPSHOT = {
           totals: { requests: 2, totalTokens: 200 },
           accounts: [
             {
-              accountId: 'workbuddy-4c6e5683',
+              accountId: 'workbuddy-00000000',
               totals: { requests: 2, totalTokens: 200 },
               models: [
                 { model: 'deepseek-v4.1-flash', requests: 1, totalTokens: 100 },
@@ -204,9 +204,9 @@ const SNAPSHOT = {
   ],
   totals: { requests: 3, totalTokens: 300 },
   entries: [
-    { ts: 1_794_284_557_890, channel: 'direct', provider: 'qodercn', model: 'dfmodel', accountId: 'qodercn-c5a414d5', usageReported: true, inputTokens: 50, outputTokens: 50 },
-    { ts: 1_794_284_500_000, channel: 'direct', provider: 'qodercn', model: 'qmodel_38max', accountId: 'qodercn-f01648a6', usageReported: true, inputTokens: 50, outputTokens: 50 },
-    { ts: 1_794_284_400_000, channel: 'direct', provider: 'workbuddy', model: 'deepseek-v4.1-flash', accountId: 'workbuddy-4c6e5683', usageReported: true, inputTokens: 50, outputTokens: 50 },
+    { ts: 1_794_284_557_890, channel: 'direct', provider: 'qodercn', model: 'dfmodel', accountId: 'qodercn-00000000', usageReported: true, inputTokens: 50, outputTokens: 50 },
+    { ts: 1_794_284_500_000, channel: 'direct', provider: 'qodercn', model: 'qmodel_38max', accountId: 'qodercn-11111111', usageReported: true, inputTokens: 50, outputTokens: 50 },
+    { ts: 1_794_284_400_000, channel: 'direct', provider: 'workbuddy', model: 'deepseek-v4.1-flash', accountId: 'workbuddy-00000000', usageReported: true, inputTokens: 50, outputTokens: 50 },
     // ⚠️ 这一笔**没有** accountId：账号列必须显示「未归属」，不许渲染空白格。
     { ts: 1_794_284_300_000, channel: 'direct', provider: 'workbuddy', model: 'deepseek-v4.1-flash', usageReported: true, inputTokens: 10, outputTokens: 10 },
   ],
@@ -220,12 +220,12 @@ const SNAPSHOT = {
 const ACCOUNTS: Record<string, Array<Record<string, unknown>>> = {
   qodercn: [
     // nickname 优先：用户自己填的备注名赢过上游用户名。
-    { id: 'qodercn-c5a414d5', nickname: 'M籾 959', accountName: 'mylzscy4' },
+    { id: 'qodercn-00000000', nickname: '账号 B', accountName: 'account-name-a' },
     // nickname 是空串 ⇒ 用 accountName（上游真实用户名）。
-    { id: 'qodercn-f01648a6', nickname: '', accountName: 'upstream-016' },
+    { id: 'qodercn-11111111', nickname: '', accountName: 'upstream-name-b' },
   ],
   workbuddy: [
-    { id: 'workbuddy-4c6e5683', nickname: 'clover e', accountName: 'clover-upstream' },
+    { id: 'workbuddy-00000000', nickname: '账号 C', accountName: 'account-name-c' },
   ],
 }
 
@@ -239,9 +239,33 @@ const ACCOUNTS: Record<string, Array<Record<string, unknown>>> = {
  * 88 条全绿 exit 0 —— 而「历史视图也按 provider→账号→模型 归档」正是本 PR 的两件事之一。
  * 唯一会红的只有两条**源码计数**断言（死分支里的调用同样满足 `=== 2`）。
  */
+/**
+ * 历史夹具里的「那一天」。
+ *
+ * ⚠️⚠️ **必须是相对今天算出来的，不能写死绝对日期**（2026-12-12 修）。
+ *
+ * 原实现写死 `day: '2026-11-11'`，而热力图窗口默认是「今天往前 30 天」
+ * （`historyHeatmapCells(historyDays, days = 30, endDay = todayDayKey())`）。
+ * 写死的日期**每一天都在往窗口外滑**：到 2026-12-12 时窗口是 11-13..12-12，
+ * `2026-11-11` 已经出界 ⇒ 那个格子根本不会渲染 ⇒ 本组用例以
+ * 「找不到 2026-11-11 的用量格」失败，而**产品代码一行没动**。
+ * 那是「夹具随时间腐坏」，不是回归 —— 但它会长期占据失败列表、掩盖真回归。
+ *
+ * ⇒ 取「昨天」（UTC+8，与 `todayDayKey()` 同一时区口径）：恒在窗口内，
+ *   且恒不是今天（今天那个格子在实时视图里另有含义）。
+ */
+const HISTORY_DAY = historyFixtureDay()
+
+function historyFixtureDay(): string {
+  // 与 `token-ledger-panel.js` 的 `todayDayKey()` 同一口径：UTC+8 的日期键。
+  const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000 - 24 * 60 * 60 * 1000)
+  const pad = (x: number) => String(x).padStart(2, '0')
+  return shifted.getUTCFullYear() + '-' + pad(shifted.getUTCMonth() + 1) + '-' + pad(shifted.getUTCDate())
+}
+
 const HISTORY_WITH_ACCOUNTS = {
   history: [{
-    day: '2026-11-11',
+    day: HISTORY_DAY,
     totals: { requests: 3, totalTokens: 120 },
     channels: [{
       channel: 'direct',
@@ -251,7 +275,7 @@ const HISTORY_WITH_ACCOUNTS = {
         totals: { requests: 3, totalTokens: 120 },
         // 单账号 + 单模型 ⇒ 走「合并成一行」（账号 → 模型）
         accounts: [{
-          accountId: 'qodercn-c5a414d5',
+          accountId: 'qodercn-00000000',
           totals: { requests: 3, totalTokens: 120 },
           models: [{ model: 'dfmodel', requests: 3, totalTokens: 120 }],
         }],
@@ -316,17 +340,17 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     const accountHeads = findAll((node) => node.props?.className === 'dim-jh-ledgerAccountName')
     const labels = accountHeads.map((node) => textsIn([node]).join(''))
     // nickname 优先
-    expect(labels).toContain('M籾 959')
+    expect(labels).toContain('账号 B')
     // nickname 空串 ⇒ accountName
-    expect(labels).toContain('upstream-016')
-    expect(labels).toContain('clover e')
+    expect(labels).toContain('upstream-name-b')
+    expect(labels).toContain('账号 C')
     // 裸 id 一个都不该露在**文本**里（它们只允许出现在 title 悬停里）。
-    expect(labels).not.toContain('qodercn-c5a414d5')
-    expect(labels).not.toContain('workbuddy-4c6e5683')
+    expect(labels).not.toContain('qodercn-00000000')
+    expect(labels).not.toContain('workbuddy-00000000')
     // 完整 id 仍可从 title 悬停看到（决策 Q2-A）。
     const titles = accountHeads.map((node) => node.props?.title)
-    expect(titles).toContain('qodercn-c5a414d5')
-    expect(titles).toContain('workbuddy-4c6e5683')
+    expect(titles).toContain('qodercn-00000000')
+    expect(titles).toContain('workbuddy-00000000')
   })
 
   it('★★★ 单账号也分层（决策 Q3：不加开关，1 个账号同样渲染账号行）', async () => {
@@ -339,9 +363,9 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     const heads = findAll((node) => node.props?.className === 'dim-jh-ledgerAccountName')
       .map((node) => textsIn([node]).join(''))
     // 单账号的 workbuddy 必须有自己的账号行（名字来自 nickname）。
-    expect(heads).toContain('clover e')
+    expect(heads).toContain('账号 C')
     // 且它**没有**兄弟账号行 —— 证明这是「单账号」那一格，不是多账号碰巧命中。
-    expect(heads.filter((t) => t === 'clover e')).toHaveLength(1)
+    expect(heads.filter((t) => t === '账号 C')).toHaveLength(1)
     // 账号行数量 = 4（qodercn 三个：两个真账号 + 一个空账号哨兵 -；workbuddy 一个），不多不少。
     expect(accountRows).toHaveLength(4)
   })
@@ -395,7 +419,7 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     await renderPanel(rpcCall)
     // workbuddy 那个账号有 2 个模型 ⇒ 它的账号头里**不许**有箭头
     const heads = findAll((node) => node.props?.className === 'dim-jh-ledgerAccountHead')
-    const wbHead = heads.find((node) => textsIn([node]).join('').includes('clover e'))
+    const wbHead = heads.find((node) => textsIn([node]).join('').includes('账号 C'))
     expect(wbHead, '找不到 workbuddy 的账号头').toBeTruthy()
     expect(wbHead!.children.some((c) => (c as AnyNode)?.props?.className === 'dim-jh-ledgerAccountArrow'))
       .toBe(false)
@@ -489,13 +513,13 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     await renderPanel(rpcCall)
     const cells = findAll((node) => node.props?.className === 'dim-jh-ledgerEntryAccount')
     const cellTexts = cells.map((node) => textsIn([node]).join(''))
-    expect(cellTexts).toContain('M籾 959')
-    expect(cellTexts).toContain('upstream-016')
-    expect(cellTexts).toContain('clover e')
+    expect(cellTexts).toContain('账号 B')
+    expect(cellTexts).toContain('upstream-name-b')
+    expect(cellTexts).toContain('账号 C')
     // 第四笔没有 accountId ⇒ 「未归属」（不是空白）。
     expect(cellTexts).toContain('未归属')
     // 裸 id 不许出现在单元格文本里。
-    expect(cellTexts).not.toContain('qodercn-c5a414d5')
+    expect(cellTexts).not.toContain('qodercn-00000000')
   })
 
   it('★★★ 明细表的模型格显示 provider/模型（不是裸模型 id）', async () => {
@@ -543,8 +567,8 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
       const labels = findAll((node) => node.props?.className === 'dim-jh-ledgerAccountName')
         .map((node) => textsIn([node]).join(''))
       // 账本主数据照常显示，名字回落**内部 id**（这是对的：账号可能真被删了）。
-      expect(labels).toContain('qodercn-c5a414d5')
-      expect(labels).toContain('workbuddy-4c6e5683')
+      expect(labels).toContain('qodercn-00000000')
+      expect(labels).toContain('workbuddy-00000000')
       // 面板本体没被顶掉。
       expect(findAll((node) => node.type === 'table').length).toBe(1)
       // ★ 诊断必须在（否则失败与「本来就没有名字」同形）。
@@ -573,8 +597,8 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     // ① 热力图必须真的渲染出单元格（没有它，「点开某天」这个入口就不存在）
     const cells = findAll((node) => node.props?.className === 'dim-jh-ledgerHeatmapCell')
     expect(cells.length, '历史视图没渲染出热力图单元格').toBeGreaterThan(0)
-    const cell = cells.find((node) => String(node.props.title ?? '').startsWith('2026-11-11'))
-    expect(cell, '找不到 2026-11-11 的用量格').toBeTruthy()
+    const cell = cells.find((node) => String(node.props.title ?? '').startsWith(HISTORY_DAY))
+    expect(cell, `找不到 ${HISTORY_DAY} 的用量格`).toBeTruthy()
 
     // ② 点开那一天（`onClick` 里 setExpandedDay ⇒ 重新渲染）
     ;(cell!.props.onClick as () => void)()
@@ -586,7 +610,7 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     // ③ 当日明细树必须出现（历史日树的根是 `dim-jh-ledgerCard`，实时汇总卡也用同一个
     //    类名 ⇒ 必须按「卡片头显示的那一天」挑，不能按下标）
     const cards = findAll((node) => node.props?.className === 'dim-jh-ledgerCard')
-      .filter((node) => textsIn([node]).join(' ').includes('2026-11-11'))
+      .filter((node) => textsIn([node]).join(' ').includes(HISTORY_DAY))
     expect(cards.length, '点开日期后没有出现当日明细树').toBe(1)
     const card = cards[0]!
     const inCard: AnyNode[] = []
@@ -595,7 +619,7 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     // ④ provider 层：channel 行 + provider 行都是 `dim-jh-ledgerProvider`
     expect(
       inCard.filter((node) => node.props?.className === 'dim-jh-ledgerProvider').length,
-      '历史树里 provider 行必须存在（不许套账号色块 —— 那正是 2026-11-11 的报障）',
+      '历史树里 provider 行必须存在（不许套账号色块 —— 那正是 2026-11-11 用户报障的形态）',
     ).toBeGreaterThan(0)
     expect(
       inCard.filter((node) => node.props?.className === 'dim-jh-ledgerProviderName')
@@ -612,7 +636,7 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
       inCard.filter((node) => node.props?.className === 'dim-jh-ledgerAccountName')
         .map((node) => textsIn([node]).join('')),
       '历史树的账号行必须显示 account.list 给的昵称（不是裸池 id）',
-    ).toContain('M籾 959')
+    ).toContain('账号 B')
 
     // ⑥ 单模型账号在历史树里也必须**合并**成一行（与实时卡同一条判据）
     expect(

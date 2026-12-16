@@ -16,7 +16,7 @@ import { registerLobsteraiLlm } from './lobsterai-adapter.js'
 import { registerQoderLlm } from './qoder-adapter.js'
 import { registerTraeLlm } from './trae-adapter.js'
 import { registerClineLlm } from './cline-adapter.js'
-import { registerLoomyLlm, mergeLoomyRemoteCatalogs, parseLoomyRemoteModels } from './loomy-adapter.js'
+import { registerLoomyLlm, mergeLoomyRemoteCatalogs, parseLoomyRemoteModels, type LoomyRemoteModel } from './loomy-adapter.js'
 import { registerRaccoonLlm } from './raccoon-adapter.js'
 import { CODEARTS_CREDENTIAL_REF, CodeArtsAuth } from './service.js'
 import { isRemoteCatalogComplete } from './models.js'
@@ -30,6 +30,7 @@ import { LoomyAuth } from './loomy-auth.js'
 import { RaccoonAuth } from './raccoon-auth.js'
 import { LOOMY } from './loomy-product.js'
 import { LoomyBalanceSelector } from './loomy-balance-selector.js'
+import { LoomyAccountCatalogStore } from './loomy-account-catalog.js'
 import { RACCOON } from './raccoon-product.js'
 import { ZcodeAuth } from './zcode-auth.js'
 import { registerZcodeLlm } from './zcode-adapter.js'
@@ -49,6 +50,7 @@ import { ALL_PRODUCTS, CODEBUDDY, WORKBUDDY } from './product.js'
 import { mountOpenAiGateway } from './openai-gateway/index.js'
 import { installLoopResume } from './loop-recovery.js'
 import { installRateLimitResume } from './rate-limit-resume.js'
+import { setRequestIntervalConfigSource } from './rate-limit.js'
 import { installWebNative } from './web-native.js'
 import {
   attachTokenLedgerStore,
@@ -271,6 +273,21 @@ import { QurworkAuth } from './qurwork-auth.js'
 import { QurworkAdapter, registerQurworkLlm } from './qurwork-adapter.js'
 import { QURWORK } from './qurwork-product.js'
 import { qurworkHeaders, qurworkModelsUrl, type QurworkCredential } from './qurwork.js'
+// DevEco Code（`deveco`，2026-12-12）：华为 DevEco Studio 的**内置免费模型通道**。
+// 与 codearts 同为华为系，但**协议完全不同源**：codearts 走云侧
+// `SDK-HMAC-SHA256` 签名 + STS 换证；本家是浏览器 OAuth（tempToken → 裸 JWT →
+// accessToken）+ 长期 JWT 续期 + 自研 SSE ⇒ 独立适配器，不共用实现
+//（`AGENTS.md` 的「编排可抽象，协议不抽象」）。
+import { DevecoAuth } from './deveco-auth.js'
+import { registerDevecoLlm } from './deveco-adapter.js'
+import { DEVECO } from './deveco-product.js'
+import {
+  devecoAuthHeaders,
+  devecoModelConfigUrl,
+  isDevecoCredential,
+  parseDevecoCredential,
+  type DevecoCredential,
+} from './deveco.js'
 import type { ZcodeCredential } from './zcode.js'
 import { GEMINI_DEFAULT_PROJECT, GEMINI_SESSION_LANE_SMOKE } from './gemini.js'
 import { createProviderCredits, creditsOf } from './provider-credits.js'
@@ -1330,6 +1347,20 @@ export function apply(ctx: Context): void {
 
   const service = new CodeArtsAuth(ctx)
   const pool = new AccountPool(ctx)
+  /**
+   * 渠道级 / 模型级主动请求间隔（GitHub issue #230）：配置来源接到
+   * `AccountPool` 的既有设置读取上（**不新开存储**）。
+   *
+   * ⚠️ 传的是**函数**不是快照：面板里改完必须对下一次请求立即生效。
+   * ⚠️ 计时状态（`lastSentAt`）只活在 `src/rate-limit.ts` 的进程内存里。
+   *
+   * ⚠️ **刻意不在 `ctx.effect` 的卸载钩子里重置配置来源**：本仓库有实测的
+   * fiber 重启竞态（新 fiber 的同步 `apply()` 与旧 fiber 的异步 `dispose()`
+   * 交错）—— 旧 fiber 的清理若晚于新 fiber 的 apply，会把新接好的来源清空，
+   * 症状是「重启插件后请求间隔全部静默失效」。内存里的计时保留几十毫秒也
+   * 无害（反而避免重启瞬间的请求突发）；进程退出自然释放。
+   */
+  setRequestIntervalConfigSource(() => pool.requestIntervals())
   try {
     // 启动认证、模型 bootstrap 与其它网络活动前，先清洗再恢复上次保存的渠道/全局路由（单条坏值不影响其余有效配置）。
     const rawPanel = pool.getNetworkPanelSnapshot().settings
@@ -3708,10 +3739,17 @@ export function apply(ctx: Context): void {
    *
    * 策略：优先有今日额度的号 → 其次有永久积分的号 → 都无/查不到排最后。
    * 档内保持手动拖拽顺序（详见 `loomy-balance-rank.ts`）。
+   *
+   * ★ **按账号目录「优先」**（issue #249）：在既有分档排序之上，目录含所请求
+   * 模型的账号排在前面，其余账号兜底（**不是严格过滤**）。数据由下面
+   * `fetchRemoteModels` 逐账号拉目录时写入，见 `loomy-account-catalog.ts`。
    */
+  const loomyAccountCatalogs = new LoomyAccountCatalogStore()
   const loomyBalanceSelector = new LoomyBalanceSelector({
     product: LOOMY,
     resolveCredential: resolveLoomyCredentialByRef,
+    // 目录数据缺席 / 覆盖不全 ⇒ 查询返回 undefined 或抛错 ⇒ 选号器自行退回原排序。
+    accountCatalogLookup: (modelId) => loomyAccountCatalogs.lookup(modelId),
     /**
      * ★ 吃**共享余额读数**（2026-10-16，issue IKMCOO 缺陷 1）。
      *
@@ -3824,53 +3862,77 @@ export function apply(ctx: Context): void {
      * 原实现只拉 `pool.getAvailableAccount(LOOMY.id, '')`（**手动顺序里第一个**账号）的目录
      * ⇒ 第二个账号独有的模型在模型选择器里**永久选不到**（实测两账号 10 vs 2 条，差集 2 个）。
      *
-     * ⚠️ **并集就够了，不需要给选号加「按目录过滤」**：报障者的真机实验证明
-     * **目录 ≠ 可用性** —— 两个账号互调对方独有的模型**全部 200 OK**
-     * （A 调 B 的 `spark.x2.6-low`/`-4b`，B 调 A 的 `spark.x2.6`/`GLM-5.3-Flash`）。
-     * 若按目录过滤，反而会把「明明能调」的组合凭空砍掉。
+     * ⚠️ **并集必须保留，但「目录 ≠ 可用性」的旧结论已被 #249 推翻**：
+     * #207 那次真机实验**只看了 HTTP 200**，把「互调 200 OK」当成了「都能调」；
+     * #249 带响应 `model` 的取证（2026-12-15/16）显示，目录外的请求会被**静默改写**
+     * 成该账号目录里的第一个 chat 模型（目录 2 个的账号请求 `spark-x2.6` → 200 但
+     * 响应 `model = spark-x2.6-low`；目录 12 个的账号则原样返回）。
+     * ⇒ 「目录即可用性」很可能成立，故**选号优先目录含该模型的账号**
+     *（见 `preferLoomyAccountsByCatalog`）。
+     *
+     * ⚠️ **只做优先级，不做严格过滤**：目录不是充分条件（#207 实测过「目录里有但
+     * TimeoutError」），且历史上认为目录不全的账号也可能真能调；故目录不含该模型的
+     * 账号**仍排在后面兜底**，不排除。
      *
      * 逐账号拉取、单账号失败**不拖垮整体**（`catch` 成空目录，继续下一个）；
      * 全部失败时返回空数组，由适配器回退兜底表（与原行为一致）。
+     * 逐账号拿到的目录同时写进 `LoomyAccountCatalogStore`（按账号记），供选号做
+     * 上述「优先」；单账号拉取失败的不会被当成「目录不含」。
      */
     fetchRemoteModels: async () => {
       const entries = pool
         .listAccountsByProvider(LOOMY.id)
         // 只取启用中的账号：停用号不该把模型塞进选择器（但凭据仍参与续期，别在这里动 enabled）
         .filter((entry) => entry.enabled !== false)
-      const credentials: LoomyCredential[] = []
+      // 账号池里的账号带 `accountId`（供下面写入**按账号**目录）；
+      // 单凭据兜底那一份没有账号 id，只参与并集、不记入按账号表。
+      const sources: Array<{ accountId?: string; credential: LoomyCredential }> = []
       for (const entry of entries) {
         const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef)).catch(() => undefined)
         if (resolved === undefined) continue
         try {
-          credentials.push(JSON.parse(resolved.value) as LoomyCredential)
+          sources.push({ accountId: entry.id, credential: JSON.parse(resolved.value) as LoomyCredential })
         } catch {
           // 单条凭据坏掉只跳过它，不影响其它账号
         }
       }
       // 一个账号都没解析出来时退回原路径（`defaultCredentialRef`），保持老行为可用
-      if (credentials.length === 0) {
+      if (sources.length === 0) {
         const resolved = await ctx.credentials.resolve(credentialRef(LOOMY.defaultCredentialRef))
-        if (resolved === undefined) return []
+        if (resolved === undefined) {
+          // 本轮没有任何账号目录：清空旧数据，选号退回原排序（不把旧目录当现值）。
+          loomyAccountCatalogs.replace([])
+          return []
+        }
         try {
-          credentials.push(JSON.parse(resolved.value) as LoomyCredential)
+          sources.push({ credential: JSON.parse(resolved.value) as LoomyCredential })
         } catch {
+          loomyAccountCatalogs.replace([])
           return []
         }
       }
-      const catalogs = await Promise.all(credentials.map(async (credential) => {
+      /** 每个来源的拉取结果；`models === undefined` 表示**没拿到**（失败，不是「空目录」）。 */
+      const fetched = await Promise.all(sources.map(async ({ accountId, credential }) => {
         try {
           const response = await fetch(`${LOOMY.apiBase}/models`, {
             headers: { Accept: 'application/json', token: credential.access_token },
             signal: AbortSignal.timeout(30_000),
           })
-          if (!response.ok) return []
-          return parseLoomyRemoteModels(await response.json())
+          if (!response.ok) return { accountId, models: undefined as LoomyRemoteModel[] | undefined }
+          return { accountId, models: parseLoomyRemoteModels(await response.json()) }
         } catch {
           // 单账号网络失败不影响其它账号的目录
-          return []
+          return { accountId, models: undefined as LoomyRemoteModel[] | undefined }
         }
       }))
-      return mergeLoomyRemoteCatalogs(catalogs)
+      // ★ 按账号记目录（只记**成功拿到**的账号）。失败的账号保持「未知」——
+      // 不能塞空数组冒充「目录不含」，否则选号会把一次抖动当成该号不含该模型。
+      loomyAccountCatalogs.replace(fetched.flatMap(({ accountId, models }) =>
+        accountId !== undefined && models !== undefined
+          ? [{ accountId, modelIds: models.map((model) => model.id) }]
+          : [],
+      ))
+      return mergeLoomyRemoteCatalogs(fetched.map(({ models }) => models ?? []))
     },
     // 图片字节桥接：按模型能力判定（远端 capabilities.input_modalities 含 image）。
     readImage: makeReadImage(ctx),
@@ -5780,10 +5842,78 @@ export function apply(ctx: Context): void {
     readImage: makeReadImage(ctx),
   })
 
+  // ===== DevEco Code（`deveco`）—— 华为 DevEco Studio 内置的免费模型通道 =====
+  //
+  // 形态与 qiniu / qurwork 同构（账号入口 + 模型网关 + 账号池），差异全在
+  // **登录与协议**：华为账号网页 OAuth（两步式：宿主先返回 authorize URL，
+  // 用户在浏览器里登完，回调落到本机 127.0.0.1），换证链拿到 accessToken
+  //（约 30 分钟）+ 长期 JWT（约 30 天，**续期只靠它**；上游 refreshToken
+  // 实测恒为空串）。凭据由 `DevecoAuth` 保管，服务名按 `product.id` 派生
+  // ⇒ 注册为 `ctx.devecoAuth`。
+  //
+  // ⚠️ `resolveCredential` 与 `refresh` 是**两个回调、两件事**：适配器只在
+  //    AUTH 类错误时调 refresh **一次**，然后**重新**走 `resolveCredential` 取号。
+  //    合在一起会让多账号场景续完 A 号却拿 B 号继续发请求。
+  const deveco = new DevecoAuth(ctx)
+  const devecoAdapter = registerDevecoLlm(ctx, {
+    credentialRef: credentialRef(DEVECO.defaultCredentialRef),
+    // 取号：池内「可用」账号优先（`getAvailableAccount` 已按 enabled / 封禁 /
+    // 模型级限流过滤；空 modelId = 不做限流过滤），没有池条目时回退默认单凭据 ref。
+    // ⚠️ 形状不对的凭据必须返回 `undefined`（**不能**把残缺 JSON 当凭据发出去）：
+    //    适配器据此报 `MISSING_CREDENTIAL`，而不是带病请求上游。
+    resolveCredential: async () => {
+      const picked = await pool.getAvailableAccount<DevecoCredential>(DEVECO.id, '')
+      if (picked !== null && isDevecoCredential(picked.credential)) return picked.credential
+      const resolved = await ctx.credentials
+        .resolve(credentialRef(DEVECO.defaultCredentialRef))
+        .catch(() => undefined)
+      return parseDevecoCredential(resolved?.value)
+    },
+    // AUTH 兜底续期（每轮 stream 最多一次）。适配器的回调**不携带**失败的是哪份
+    // 凭据（形参只有 provider / signal），故这里逐账号续一遍 —— 只刷默认 ref 会
+    // 让「本轮实际用的是池里第 2 个号」时续不到它，重新取号又拿回同一个死凭据。
+    // `refreshAccountCredential` 自带 per-ref 单飞去重，逐账号调不会打出重复请求。
+    //
+    // ⚠️ **必须逐条兜住**：读不到凭据的条目（浏览器登录进行中的占位条目是
+    //    `enabled: true` 但还没有凭据；或凭据 JSON 残缺）会让
+    //    `refreshAccountCredential` 直接 reject。不兜的话循环在这一条就断了，
+    //    排在它后面的**真实过期账号永远续不到** ⇒ 适配器保留原始 AUTH 错误，
+    //    用户看到「凭据失效」，而那张号的长期 JWT 明明可用。
+    //    口径与 `DevecoAuth.refreshAll` 一致（读不到凭据 = 只记日志、继续下一条）。
+    refresh: async () => {
+      const entries = pool.listAccountsByProvider(DEVECO.id)
+      if (entries.length === 0) {
+        await deveco.refreshAccountCredential(DEVECO.defaultCredentialRef, pool)
+        return
+      }
+      for (const entry of entries) {
+        try {
+          await deveco.refreshAccountCredential(entry.credentialRef, pool, entry.id)
+        } catch (error) {
+          ctx.logger?.warn?.(
+            `[jet-hub] deveco 账号 ${entry.id} 本轮续期失败，继续处理其余账号：${String(error)}`,
+          )
+        }
+      }
+    },
+    accountPool: pool,
+    product: DEVECO,
+    // 远端目录：`GET {apiBase}/codeGenie/modelConfig?localVersion=0&pluginVersion`。
+    // 失败回退内置兜底表（`loadDevecoCatalog` 内部兜底，不会抛）。
+    // ⚠️ 必须带超时：桌面版到外部域名的 fetch 可能永不 settle（opencode
+    //    2026-10-02 的真机事故）；`localVersion` 恒 0（见 `devecoModelConfigUrl`）。
+    fetchRemoteCatalog: (accessToken: string, signal?: AbortSignal) =>
+      fetch(devecoModelConfigUrl(DEVECO), {
+        headers: devecoAuthHeaders({ access_token: accessToken }),
+        signal: signal ?? AbortSignal.timeout(10_000),
+      }),
+    readImage: makeReadImage(ctx),
+  })
+
   // 一次性修复**老账号**的昵称与凭据字段（与上面 WorkBuddy 的启动清理同类）。
   //
   // 早期实现把服务端的 `name` 直接当昵称用，而实测它是**自动生成的默认名**
-  //（本机账号是 `RaccoonAva`），注册第二个账号时会重名、无法区分；
+  //（本机账号是 `账号 A`；昵称已脱敏，原为真实账号），注册第二个账号时会重名、无法区分；
   // 且凭据里没存 `phone`（后来才发现 `user_info.phone` 可用于消歧）。
   // 光改代码只影响新登录的账号，故这里主动补一次：
   // 拉 `user_info` 补 `phone`，并用 `buildRaccoonNickname` 重算昵称。
@@ -6086,7 +6216,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
  */
 
   // 一次性修复**老 TRAE 账号**的展示名（与上面 Raccoon 同类，同因）：
-  // 服务端 ScreenName 是**按 uid 自动生成的默认名**（`用户26815487395`），
+  // 服务端 ScreenName 是**按 uid 自动生成的默认名**（`用户00000000000`），
   // 多账号无法区分；`GetUserInfo` 的 `NonPlainTextMobile`（脱敏手机号）可区分。
   // 光改代码只影响新登录的账号，故这里主动补一次。
   //
@@ -6419,6 +6549,9 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     baizhi.stop()
     // QuWork：网页登录同样可能仍在等用户；卸载后必须立刻停止轮询。
     qurwork.stop()
+    // DevEco Code：两步式 OAuth 的本地回调 server 可能在等用户授权，
+    // 卸载后必须软关闭（`stop()` 幂等；不关会一直占着 127.0.0.1 的端口）。
+    deveco.stop()
   }, 'jet-hub: multi-account refresh scheduler')
 
   // 保留旧的 stop scheduler（兼容旧命令）
@@ -6448,6 +6581,8 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     todayIntl.stop()
     baizhi.stop()
     qurwork.stop()
+    // 同上：DevEco 的在途 OAuth 回调 server 必须随插件一起回收。
+    deveco.stop()
   }, 'codearts-auth.scheduler (legacy)')
 
   // ===== OfficeAce（华为 ModelArts MaaS，云端直连）=====
@@ -7364,6 +7499,10 @@ async function fetchBalanceReading(
     //    读的是 `listAllModels()` 那份**不套黑名单**的全量目录，表里缺它
     //    ⇒「关闭整个 provider」时漏写黑名单 ⇒「显示已关闭、模型仍可选用」。
     qurwork: pruned(QURWORK.id, qurworkAdapter),
+    // ⚠️ DevEco Code（2026-12-12）：必须进本表 —— `provider.status` 的「已关闭」
+    //    判据读的是 `listAllModels()` 那份**不套黑名单**的全量目录，表里缺它
+    //    ⇒「关闭整个 provider」时漏写黑名单 ⇒「显示已关闭、模型仍可选用」。
+    deveco: pruned(DEVECO.id, devecoAdapter),
     magicrew: pruned(MAGICREW.id, magicrewAdapter),
     // MagiCrew 国际站（2026-11-01）：与国内版同款剪枝，目录/黑名单逻辑共用。
     magicrewintl: pruned(MAGICREW_INTL.id, magicrewIntlAdapter),
@@ -7672,6 +7811,8 @@ async function fetchBalanceReading(
     // 不接它 ⇒ 用户配好代理后对话能用、**积分行却仍报「余额查询失败」**，
     // 症状与 issue IKMEVG 逐字相同（PR !145 当时只接了选号器，本文件这处漏了）。
     minimaxIntlFetchFor: minimaxIntlFetchForAccount,
+    // DevEco 余额查询使用同一按账号网络路由。
+    devecoFetchFor: (accountId) => getChannelFetcher(DEVECO.id, accountId),
   })
   /**
    * **一次性奖励**能力表（Loomy 新手任务 / raccoon 登录奖励）。
@@ -7876,6 +8017,10 @@ async function fetchBalanceReading(
       // ⚠️ QuWork（2026-12-08）：漏加这一行 = 它不进 runtime 注册表 ⇒
       //    续期 / 积分 / 探测三条链路全部**静默失效**（面板 RPC 报 unknown provider）。
       ['qurwork', qurwork],
+      // ⚠️ DevEco Code（2026-12-12）：有真实续期端点（长期 JWT → access），
+      //    漏加这一行 = 它不进 runtime 注册表 ⇒ 启动首轮 + 每 30 分钟的批量续期
+      //    与 `account.refresh` 分派全部**静默失效**（日志零字）。
+      ['deveco', deveco],
       // ⚠️ 腾讯 Marvis（2026-11-09）：必须**单独一行**。漏加 = 它不进注册表
       //    ⇒ 续期 / 积分 / 探测三条链路全部**静默失效**。
       //    ⚠️ 位置：必须在 `['magicrew', …]` 之前（与 registry 声明序一致）。
@@ -8143,6 +8288,11 @@ async function fetchBalanceReading(
     //    是**同一个实例**，否则 `provider-runtime-wiring.spec.ts` 布在该实例上的
     //    spy 收不到调用；漏加 ⇒ 客户端 qurwork 面板所有 RPC 报 `unknown provider`。
     qurwork,
+    // ⚠️ DevEco Code（2026-12-12）：值必须与上面 registry 数组里
+    //    `['deveco', deveco]` 是**同一个实例**，否则 `provider-runtime-wiring.spec.ts`
+    //    布在该实例上的 spy 收不到调用；漏加 ⇒ 客户端 deveco 面板所有 RPC 报
+    //    `unknown provider`。
+    deveco,
     // ⚠️ 超级麦吉（Magicrew，2026-10-29）：值必须是 `registerProviderRuntime` 那个
     //    registry 数组里 `['magicrew', magicrewAuth]` 的**同一个实例**，否则
     //    `provider-runtime-wiring.spec.ts` 布在该实例上的 spy 收不到调用。

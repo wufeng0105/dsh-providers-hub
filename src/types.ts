@@ -247,7 +247,7 @@ export interface ProviderAccountStatus extends ProviderAccountEntry {
   /** 来源（env/file 等） */
   source?: string
   /**
-   * 账号名（用户名，如 `mylzscy4`）。
+   * 账号名（用户名，如 `account-name-a`）。
    *
    * ## 为什么不在 `ProviderAccountEntry` 上
    *
@@ -2424,6 +2424,41 @@ export interface RpcStrictManualOrderSetRequest {
  */
 export interface RpcStrictManualOrderSetResponse {
   enabled: boolean
+}
+
+/**
+ * RPC: 渠道级 / 模型级**主动请求间隔**的读取请求（GitHub issue #230）。
+ *
+ * ⚠️ 必须带 `provider`：配置是**按渠道的稀疏表**，不是全局一个值。
+ */
+export interface RpcRequestIntervalGetRequest {
+  provider: string
+}
+
+/**
+ * RPC: 主动请求间隔的响应（读写共用）。
+ *
+ * `channelMs = 0` 且 `models` 为空 = **关闭**（默认值；本功能不预置任何渠道）。
+ */
+export interface RpcRequestIntervalResponse {
+  /** 渠道级最小间隔（毫秒）；0 = 关闭。 */
+  channelMs: number
+  /** 模型级间隔：模型 id → 毫秒（只含已开启的项）。 */
+  models: Record<string, number>
+  /** 当前生效值 = 渠道级与模型级中的较大者（0 = 关闭）。 */
+  maxMs: number
+}
+
+/**
+ * RPC: 主动请求间隔的写入请求。
+ *
+ * ⚠️ 服务端按**白名单**校验（有限数字、`0..MAX_REQUEST_INTERVAL_MS`），
+ * 不做静默钳制 —— 超界必须报错让用户看见（静默改写是本仓库明令禁止的）。
+ */
+export interface RpcRequestIntervalSetRequest {
+  provider: string
+  channelMs?: number
+  models?: Record<string, number>
 }
 
 /**
