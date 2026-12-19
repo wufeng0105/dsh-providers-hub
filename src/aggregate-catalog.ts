@@ -18,6 +18,7 @@
  */
 
 import { canonicalDisplayName, canonicalKeyFor } from './canonical-models.js'
+import { dateSnapshotTargetOf } from './canonical-customizations.js'
 import { sourceKey, type ModelAlias } from './aggregate-aliases.js'
 import { priceFactorFromName } from './aggregate-core.js'
 
@@ -74,28 +75,11 @@ export function buildVirtualModels(
       const realName = typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id
       const mapped = canonicalKeyFor(provider, model.id, realName)
       if (mapped === undefined) continue
-      /**
-       * ⚠️⚠️ **日期快照兜底**（2026-12-17，用户实测「重启后裸键仍在」时加的**最后一道闸**）。
-       *
-       * `canonical-models.ts` 的 `DATE_SNAPSHOT_PROVIDERS` 白名单已在归一化层处理了
-       * `raccoon` / `trae` 的 `deepseek-v4-1-flash-<4位数字>`。但用户环境仍报
-       * 选择器里出现裸键 `deepseek-v4-1-flash-1214`，而**宿主侧链路逐层验证均正确**
-       *（`canonicalKeyFor`、`buildVirtualModels`、profile 符号链接解析全部实测通过）。
-       *
-       * ⇒ 与其继续猜「哪条路径绕过了归一化」，不如在这里再收一道：
-       *   **凡是算出来是 `deepseek-v4-1-flash-<4位数字>` 形态的键，一律归并到主键。**
-       *
-       * ## 为什么这一层可以放宽（与上游 #180 守卫的关系）
-       *
-       * 上游守卫要求 `buddy` 的 `deepseek-v4.1-flash-0731` 保持独立键 —— 那是
-       * `canonicalKeyFor` 的单元语义，**本层不改它**（单元用例仍逐字锁死）。
-       * 本层只保证「聚合目录里不出现这个形态的裸键」。
-       *
-       * ⚠️ 若将来 `buddy` 真的下发一个**独立 build** 的 `-NNNN` 且必须单独成行，
-       * 这条兜底会把它并掉 —— 届时应当把它登记进 `CANONICAL_OVERRIDES` 的**排除**
-       * 名单，而不是删掉本兜底（删掉就回到「裸键静默出现」的形态）。
-       */
-      const key = mapped.key.replace(/^deepseek-v4-1-flash-\d{4}$/, 'deepseek-v4-1-flash')
+      // ⚠️ **日期快照兜底**：归一化层已按白名单渠道处理过（规则声明在
+      //    `canonical-customizations.ts` 的 `CUSTOM_DATE_SNAPSHOT`），这里再收一道
+      //    —— 凡算出该形态的键一律归并到主键，保证聚合目录里**永不出现裸键**。
+      //    ⚠️ 别删这道闸：它防的是「某条路径绕过归一化」时静默冒出裸键。
+      const key = dateSnapshotTargetOf(provider, mapped.key) ?? mapped.key
       const entry: CandidateEntry = {
         provider,
         realId: model.id,

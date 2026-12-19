@@ -42,6 +42,14 @@
  * @module src/canonical-models.ts
  */
 
+// ⚠️ 本文件只 import **本地纯数据模块**（零 `node:*` 依赖）—— 它同时被浏览器
+//    客户端（esbuild）打包，任何 Node 内置模块都会让客户端构建失败。
+import {
+  CUSTOM_NAMES,
+  CUSTOM_OVERRIDES,
+  dateSnapshotTargetOf,
+} from './canonical-customizations.js'
+
 /**
  * 抽象路由别名 —— **不是真实模型**，不参与归一化。
  *
@@ -227,104 +235,6 @@ const TODAY_CANONICAL_OVERRIDES: Readonly<Record<string, string>> = Object.freez
 })
 
 /**
- * **`deepseek-flash` 家族 → DeepSeek V4.1 Flash** 的规范键补丁。
- *
- * ## 依据（不是凭名字猜的）
- *
- * - `aggregate-adapter.ts` 的拒绝降级注释与 `lobsterai-product.ts` 已明确记录：
- *   远端专有 id `deepseek-flash` 即**真 V4.1 Flash**（远端可用时下发它，兜底表才
- *   用更旧的 `deepseek-v4-flash`）。lobsterai 早已登记此条。
- * - 用户 2026-12 确认：baizhi / monkeycode（国内、国际两站）/ qurwork / MiniMax
- *   两站的 `deepseek-flash`（含 `DeepSeek-Flash` 这种大小写形态）同为 V4.1 Flash，
- *   且**写法带杠与不带杠两种**（`deepseek-flash` 与 `deepseekflash`），两种都归并。
- *
- * ## ⚠️ 只并入 V4.1 Flash，不会误吸更旧的型号
- *
- * `deepseek-v4-flash`（更旧的型号）经 `normalizeModelKey` 得 `deepseek-v4-flash`，
- * 与本表的 `deepseek-flash` / `deepseekflash` **键恒不同** ⇒ 不会被顺带吸进
- * `deepseek-v4-1-flash`（数字后缀 `normalizeModelKey` 不剥，见模块头「保守方向」）。
- *
- * ## ⚠️ 为什么用共享常量
- *
- * 与 `MAGICREW_CANONICAL_OVERRIDES` / `AUTOCLAW_CANONICAL_OVERRIDES` 同因：几家
- * 共用同一批 id 写法 ⇒ 补丁必须逐个相同，复制多份会让「加一条只改一处」变成静默
- * 漏并（某家自成一个孤立虚拟模型，聚合轮换列表里永远看不到它，零报错零日志）。
- */
-const DEEPSEEK_FLASH_CANONICAL_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
-  'deepseek-flash': 'deepseek-v4-1-flash',
-  'deepseekflash': 'deepseek-v4-1-flash',
-})
-
-/**
- * **qoder / qodercn 的 `dfmodel`（DeepSeek-Flash）→ V4.1 Flash** 的规范键补丁。
- *
- * ## 依据
- *
- * - `docs/agent-notes/providers-qoder.md` 逐字记录：目录里 `dfmodel` 的
- *   `display_name = "DeepSeek-Flash"`，且上游在 2026-10-20 把它改成了
- *   `price_factor = 0` + `is_free`（免费）—— 与「1017」遥控文案同源
- *   （`ide-text` 键 `modelSelector.item.dfmodel.markdownDescription`）。
- * - 用户 2026-12 确认：qoder 的「DeepSeek-Flash」就是 V4.1 系，要并入主行。
- *
- * ## ⚠️ 为什么必须走补丁而不是 name 通道
- *
- * qoder 虽是 `name` 通道，但 `dfmodel` 的展示名 `DeepSeek-Flash` 归一化后得
- * `deepseek-flash` —— 与主键 `deepseek-v4-1-flash` **不同**（它没有 4.1 版本号）
- * ⇒ name 通道只把它归成一个孤立的 `deepseek-flash` 虚拟模型，**并不到主行**。
- * 登记本条后 `via: 'patch'` 直接指向主键。
- *
- * ⚠️ 同表的 `dmodel`（DeepSeek-V4-Pro）**不**受影响 —— 它的展示名带 V4-Pro，
- * 归一化后自成 `deepseek-v4-pro`，与本补丁的键恒不同。
- */
-const QODER_DFMODEL_CANONICAL_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
-  'dfmodel': 'deepseek-v4-1-flash',
-})
-
-/**
- * **raccoon 的日期快照后缀**（`sn-deepseek-v4-1-flash-1017`）→ V4.1 Flash 主键。
- *
- * ## 依据
- *
- * `raccoon-product.ts` 逐字记录（2026-11-17）：上游把 `sn-deepseek-v4-1-flash`
- * 换成了同族版本 `sn-deepseek-v4-1-flash-1017`（**旧 id 已不在目录里**）。
- * `normalizeModelKey` 剥 `sn-` 后得 `deepseek-v4-1-flash-1017`，与主键
- * `deepseek-v4-1-flash` 不同 ⇒ 自成一个孤立虚拟模型。与 codearts / modelscope /
- * qiniu 的 `-1017` 同因同形，归入主键。
- *
- * ⚠️ 旧 id `sn-deepseek-v4-1-flash`（存量会话兼容条目）**无需登记**：
- * 剥 `sn-` 后就是主键本身，归一化天然命中。
- */
-const RACCOON_DATE_SUFFIX_OVERRIDES: Readonly<Record<string, string>> = Object.freeze({
-  'deepseek-v4-1-flash-1017': 'deepseek-v4-1-flash',
-})
-
-/**
- * 日期快照后缀**按规则识别**的渠道白名单（`deepseek-v4-1-flash-<4位数字>`）。
- *
- * ## 为什么是白名单而不是「所有渠道」
- *
- * 上游 `aggregate-loomy-cross-channel-180.spec.ts` 的守卫要求 `buddy` 的
- * `deepseek-v4.1-flash-0731` 保持独立键 —— buddy 上没有该 build 的补丁，
- * 剥了后缀就是把不同 build 并了（用户可能被路由到不是他要的 build）。
- *
- * ## 为什么靠渠道而不是靠 id 形态
- *
- * `normalizeModelKey` 会剥 `sn-` ⇒ `raccoon` 的 `sn-deepseek-v4-1-flash-1214`
- * 与 `buddy` 的 `deepseek-v4.1-flash-1214` 归一化后是**同一个 `idKey`**，
- * 仅凭 id 无法区分「按月换 build 的同一模型」与「并存的不同 build」。
- *
- * ## 加一家之前必须做的事
- *
- * 读该家的实测目录缓存（`~/.dsh/jet-hub/cache/model-catalog/<provider>.json`），
- * 确认带后缀条目的**性质**：
- *
- * - **只有**带后缀版本（按月换 build）⇒ 可加（如 `raccoon`）；
- * - 带后缀与无后缀**并存且倍率/contextWindow 相同** ⇒ 可加（如 `trae`，2026-12-17）；
- * - 带后缀是**独立 build**（倍率或能力不同）⇒ **不要加**，走逐条补丁登记。
- */
-const DATE_SNAPSHOT_PROVIDERS: ReadonlySet<string> = new Set(['raccoon', 'trae'])
-
-/**
  * 豆包（`doubao`）的规范键补丁。
  * 豆包远端 / 兜底目录使用的是数字代号与 `person-*-YYYYMMDD` 前后缀 id，
  * 这里显式归入跨渠道既有的规范键，避免拆成孤立虚拟模型。
@@ -370,15 +280,17 @@ const DOUBAO_CANONICAL_OVERRIDES: Readonly<Record<string, string>> = Object.free
  * 未实测确认的条目**不要**加进来（宁可让它各自成一个单渠道虚拟模型）。
  * 实施时用 e2e 探针逐条核对（见设计文档 §11 的 O1/O2）。
  */
-export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> =
+const UPSTREAM_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> =
   Object.freeze({
     lobsterai: Object.freeze({
       // 远端专有 id；其兜底表里没有它。实测展示名为 DeepSeek-V4.1-Flash
       // （tests/unit/lobsterai-adapter.spec.ts 的远端桩即此形态）。
       'deepseek-flash': 'deepseek-v4-1-flash',
     }),
-    // ⚠️ qoder / qodercn 的 dfmodel 归并登记在**本表末尾**（与 DeepSeek V4.1 家族
-    //    同一条主行），见 `QODER_DFMODEL_CANONICAL_OVERRIDES` 的注释与依据。
+    // ⚠️ 本 fork 的定制条目（qoder 的 dfmodel、六家的 deepseek-flash 家族、
+    //    raccoon / qiniu 的日期快照、astudio 内部代号、trae 的 MiniMax M4 归并）
+    //    **不写在本表** —— 它们声明在 `canonical-customizations.ts`，由下方
+    //    `mergeOverrideTables` 与本表合并。
     /**
      * ⚠️⚠️ **accio**（用户要求它进聚合的轮换候选表，2026-10-13）。
      *
@@ -606,81 +518,34 @@ export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string
     today: TODAY_CANONICAL_OVERRIDES,
     todayintl: TODAY_CANONICAL_OVERRIDES,
     doubao: DOUBAO_CANONICAL_OVERRIDES,
-    /**
-     * **`deepseek-flash` 家族（baizhi / monkeycode 两站 / qurwork）** —— 归入 V4.1 Flash。
-     *
-     * ⚠️ 与 lobsterai 那条**同因同形**：id 是 `deepseek-flash`（真 V4.1 Flash，见
-     * `aggregate-adapter.ts` 的降级注释与用户确认），不登记则每家自成一个**孤立
-     * 虚拟模型**，聚合的「DeepSeek V4.1 Flash」轮换列表里**永远看不到它们**
-     * （症状静默）。四家共用上面那个常量，避免「加一条只改一处」的漏并。
-     */
-    baizhi: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
-    monkeycode: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
-    monkeycodeintl: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
-    qurwork: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
-    /**
-     * **qoder / qodercn 的 `dfmodel`（DeepSeek-Flash）** —— 用户确认是 V4.1 系，
-     * 归入主键 `deepseek-v4-1-flash`（与上面 DEEPSEEK_FLASH 家族同一条主行）。
-     * 依据与注意事项见 `QODER_DFMODEL_CANONICAL_OVERRIDES` 的注释。
-     */
-    qoder: QODER_DFMODEL_CANONICAL_OVERRIDES,
-    qodercn: QODER_DFMODEL_CANONICAL_OVERRIDES,
-    /**
-     * **raccoon 的日期快照后缀**（`sn-deepseek-v4-1-flash-1017`）—— 归入主键。
-     * 依据见 `RACCOON_DATE_SUFFIX_OVERRIDES` 的注释。
-     */
-    raccoon: RACCOON_DATE_SUFFIX_OVERRIDES,
-    /**
-     * **MiniMax 两站的 `DeepSeek-Flash`** —— 用户确认是 V4.1 系，归入主键。
-     *
-     * 依据：用户实例的远端目录缓存（`minimax.json` / `minimaxintl.json`，
-     * 2026-12-14 实取）都明文下发 `DeepSeek-Flash`，且两渠道**已开启** ⇒
-     * 不登记就各自落独立键 `deepseek-flash`，选择器里多出一行「DeepSeek Flash」。
-     *
-     * ⚠️ **复用同一份常量**（不另建子集）：映射与 DeepSeek Flash 家族完全一致，
-     * 复制一份必然漂移（与 Magicrew / AutoClaw 两站的既有教训同型）。
-     */
-    minimax: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
-    minimaxintl: DEEPSEEK_FLASH_CANONICAL_OVERRIDES,
-    /**
-     * **七牛云（qiniu）的日期快照后缀**（`deepseek-v4.1-flash-1017`）。
-     *
-     * ⚠️ 与 codearts / modelscope 的 `-1017` **同因同形**：`qiniu-product.ts` 的
-     * 窗口表里明文登记 `deepseek/deepseek-v4.1-flash-1017`（在服务），而它经
-     * `normalizeModelKey` 剥命名空间后是 `deepseek-v4-1-flash-1017`，与无后缀的
-     * 主键 `deepseek-v4-1-flash` **键不同** ⇒ 自成一个孤立虚拟模型，主行轮换不到
-     * 七牛。归入主键。
-     */
-    qiniu: Object.freeze({
-      'deepseek/deepseek-v4.1-flash-1017': 'deepseek-v4-1-flash',
-    }),
-    /**
-     * **AStudio 的内部代号**（`xdeepseek-flash-in`）。
-     *
-     * ⚠️ `astudio-product.ts` 的注释逐字记录：`clientType:21` + `studioVersion:3.6.4`
-     * 时目录多出 `xdeepseek-flash-in` = **DeepSeek-V4.1-Flash**。id 是内部代号，
-     * 经归一化得 `xdeepseek-flash-in`，与任何一家的主键都对不上 ⇒ 不登记则自成
-     * 孤立虚拟模型。归入 V4.1 Flash 主键。
-     */
-    astudio: Object.freeze({
-      'xdeepseek-flash-in': 'deepseek-v4-1-flash',
-    }),
-    /**
-     * **Trae 的 `minimax-m4-highspeed` → `minimax-m4`**（用户 2026-12 确认：都是 MiniMax M4）。
-     *
-     * ⚠️ 只能**逐条**登记，**不得**写成「凡是带 `-highspeed` 就并掉」的通用规则：
-     * `-highspeed` 在别的型号上是**真独立型号、独立价格** —— 同表已有
-     * `MiniMax-M2.7-Highspeed`、`Kimi-K3.1-Pro-Highspeed` 各自成行。
-     * 通用规则会把它们错并进去（用户选中便宜的那个却被路由到高速版）。
-     *
-     * ⚠️ 合并的代价：聚合按临期+倍率排序，`minimax-m4` 这一行的候选里会同时有
-     * Trae 的 x0.37 与 x0.75 两条，**倍率升序**会把 x0.37 排在前面，但临期更早的
-     * x0.75 可能被优先路由 —— 用户口径是「都算同一个模型」，接受该代价。
-     */
-    trae: Object.freeze({
-      'minimax-m4-highspeed': 'minimax-m4',
-    }),
   })
+
+/**
+ * 深合并两张 `provider → realId → 规范键` 表。
+ *
+ * ⚠️ **同名 provider 是合并、不是覆盖**：上游与本地对同一家都有补丁时，两边的
+ * 条目都必须生效。用展开覆盖会让其中一边静默丢掉 —— 症状是某家自成一个孤立
+ * 虚拟模型，聚合轮换列表里永远看不到它，且零报错零日志。
+ */
+function mergeOverrideTables(
+  base: Readonly<Record<string, Readonly<Record<string, string>>>>,
+  custom: Readonly<Record<string, Readonly<Record<string, string>>>>,
+): Readonly<Record<string, Readonly<Record<string, string>>>> {
+  const merged: Record<string, Readonly<Record<string, string>>> = { ...base }
+  for (const [provider, patch] of Object.entries(custom)) {
+    merged[provider] = Object.freeze({ ...base[provider], ...patch })
+  }
+  return Object.freeze(merged)
+}
+
+/**
+ * 归一化补丁总表 = **上游条目 + 本 fork 定制**。
+ *
+ * ⚠️ 本 fork 的定制**只**声明在 `canonical-customizations.ts`（唯一处），本表
+ * 不直接写定制条目 —— 这样上游合并时只需处理机制，定制层零冲突。
+ */
+export const CANONICAL_OVERRIDES: Readonly<Record<string, Readonly<Record<string, string>>>> =
+  mergeOverrideTables(UPSTREAM_OVERRIDES, CUSTOM_OVERRIDES)
 
 /**
  * 一个候选条目归入哪个规范键。
@@ -753,54 +618,12 @@ export function canonicalKeyFor(
     return EXCLUDED_ALIASES.has(patched) ? undefined : { key: patched, via: 'patch' }
   }
 
-  // ⚠️⚠️ **DeepSeek V4.1 Flash 的日期快照后缀按规则识别，不逐条登记**（2026-12-14）。
-  //
-  // 起因（真实复发）：逐条登记 `-1017` 只撑了不到一个月 —— 实测 raccoon 在
-  // 2026-12-14 就把 id 从 `sn-deepseek-v4-1-flash-1017` 换成了
-  // `sn-deepseek-v4-1-flash-1214` ⇒ 补丁查不到 ⇒ 聚合选择器里又冒出一行
-  // 裸键 `deepseek-v4-1-flash-1214`。这类「按月换 build 后缀」的渠道会持续复发。
-  //
-  // ## ⚠️ 为什么这条规则**不是**模块头禁止的「通用剥 -NNNN」
-  //
-  // 模块头那条禁令针对的是**任意模型**的数字后缀（`Seed-2.1-Pro-0915`、
-  // `mistral-large-instruct-2407` 的数字是模型名本体）。本条只匹配
-  // **`deepseek-v4-1-flash-<4位数字>` 这一个精确前缀** —— 它必须先是
-  // `deepseek-v4-1-flash`（V4.1 Flash 主键）再挂 4 位日期码。
-  // 别的模型、别的数字写法一概不匹配（含 `deepseek-v4-flash-0731`，
-  // 那是 V4 Flash 一代，前缀不同）。
-  //
-  // ⚠️ 上面的逐条补丁**保留**：它们是实测取证记录（`via: 'patch'` 供面板标注），
-  // 且先于本条命中；本条只是「上游换了新后缀」时的兜底。
-  //
-  // ⚠️⚠️ **规则按渠道白名单生效**（2026-12-16 合并上游 #180 时定案；2026-12-17 补入 trae）。
-  //
-  // 上游 `aggregate-loomy-cross-channel-180.spec.ts` 有一条守卫：**没有**推广成
-  // 「剥 -NNNN」—— `buddy` 的 `deepseek-v4.1-flash-0731` 必须保持独立键，因为
-  // buddy 上没有该 build 的补丁，剥了就是把不同 build 并了。
-  //
-  // 而 `normalizeModelKey` 会剥 `sn-` ⇒ `raccoon` 的 `sn-deepseek-v4-1-flash-1214`
-  // 与 `buddy` 的 `deepseek-v4.1-flash-1214` 归一化后是**同一个 `idKey`**，仅靠 id
-  // 形态无法区分两者。⇒ 判据必须带上渠道。
-  //
-  // 白名单依据（逐渠道实测目录缓存 `~/.dsh/jet-hub/cache/model-catalog/`）：
-  //
-  // | 渠道 | 目录里的条目 | 结论 |
-  // | --- | --- | --- |
-  // | `raccoon` | **只有** `sn-…-1017` / `sn-…-1214`，无无后缀版本 | 按月换 build ⇒ 归主键 |
-  // | `trae` | `deepseek-v4.1-flash` **与** `deepseek-v4.1-flash-1214` 两条**并存**，且倍率/contextWindow 完全相同（x0.12→x0.06、1000000）| 同模型的重复写法 ⇒ 归主键 |
-  //
-  // trae 那条不并的后果（用户 2026-12-17 截图实测）：选择器里同时出现
-  // 「DeepSeek V4.1 Flash」与裸键「deepseek-v4-1-flash-1214」两行，
-  // 点哪一行都路由到同一个模型，纯粹是噪音。
-  //
-  // ⚠️ 别把渠道白名单删掉来「统一」：删掉即把 buddy 的独立 build 静默并进主键，
-  // 用户选「DeepSeek V4.1 Flash」时可能被路由到一个**不是他要的 build**。
-  // ⚠️ 也别把它推广成「所有渠道」—— 白名单每加一家都要先看该家目录的实测形态。
-  const dateSnapshotBase = DATE_SNAPSHOT_PROVIDERS.has(provider)
-    ? idKey.replace(/^deepseek-v4-1-flash-\d{4}$/, 'deepseek-v4-1-flash')
-    : idKey
-  if (dateSnapshotBase !== idKey && !EXCLUDED_ALIASES.has(dateSnapshotBase)) {
-    return { key: dateSnapshotBase, via: 'id' }
+  // ⚠️ **日期快照后缀按规则识别** —— 规则与渠道白名单声明在定制层
+  //    （`canonical-customizations.ts` 的 `CUSTOM_DATE_SNAPSHOT`）。
+  //    逐条补丁保留在上面：它们是实测取证记录，且先于本条命中。
+  const dateSnapshotTarget = dateSnapshotTargetOf(provider, idKey)
+  if (dateSnapshotTarget !== undefined && !EXCLUDED_ALIASES.has(dateSnapshotTarget)) {
+    return { key: dateSnapshotTarget, via: 'id' }
   }
 
   const nameKey = normalizeNameKey(realName)
@@ -821,7 +644,7 @@ export function canonicalKeyFor(
  * ⚠️ 展示名**不含倍率**：倍率是**按渠道**不同的运行时信息，写进规范名会让同一
  * 虚拟模型在不同渠道下显示不同名字（与「归一」的目的相反）。
  */
-const CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
+const UPSTREAM_NAMES: Readonly<Record<string, string>> = Object.freeze({
   'deepseek-v4-1-flash': 'DeepSeek V4.1 Flash',
   'deepseek-v4-flash': 'DeepSeek V4 Flash',
   'deepseek-v4-flash-0731': 'DeepSeek V4 Flash 0731',
@@ -853,10 +676,6 @@ const CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   'kimi-k2-6': 'Kimi-K2.6',
   'kimi-k2-5': 'Kimi-K2.5',
   'minimax-m3': 'MiniMax-M3',
-  // ⚠️ MiniMax-M4：qurwork 静态目录明文下发 `MiniMax-M4`；未登记时聚合选择器里
-  //    显示裸键 `minimax-m4`，与同表 `MiniMax-M3` 的写法不一致、也认不出是哪个模型。
-  //    写法取自上游官方模型名（qurwork 的 `name` 逐字一致），不是我们编的。
-  'minimax-m4': 'MiniMax-M4',
   'minimax-m2-7': 'MiniMax-M2.7',
   'minimax-m2-7-highspeed': 'MiniMax-M2.7-highspeed',
   'minimax-m3-1-flash': 'MiniMax-M3.1-Flash',
@@ -892,17 +711,17 @@ const CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
   'kimi-k3-1-pro-highspeed': 'Kimi-K3.1-Pro-Highspeed',
   'mimo-v2-6-pro': 'MiMo-V2.6-Pro',
   'mimo-v2-6-flash': 'MiMo-V2.6-Flash',
-  // ⚠️ Codely 一族的展示名：codely 兜底表的 `name` 就是 id 原样（渠道不下发展示名）
-  //    ⇒ 未登记时选择器里显示全小写裸键。登记为首字母大写，与 MiniMax-M4 /
-  //    GLM-5.3-Flash 同一书写风格。
-  //    它们是 Codely 自有的规格模型（Unity 团结引擎），不属于 DeepSeek / GLM /
-  //    MiniMax 任何一族，故各自一条，**不做任何跨渠道合并**（也不与其他渠道同模型
-  //    混在一行 —— 这些 id 没有任何一家别处下发）。
-  'codely-core': 'Codely-Core',
-  'codely-basic': 'Codely-Basic',
-  'codely-flash': 'Codely-Flash',
-  'codely-air': 'Codely-Air',
-  'codely-vl': 'Codely-VL',
+})
+
+/**
+ * 展示名总表 = **上游条目 + 本 fork 定制**。
+ *
+ * ⚠️ 与 `CANONICAL_OVERRIDES` 同一条纪律：定制只声明在
+ * `canonical-customizations.ts`，本表不直接写。
+ */
+const CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  ...UPSTREAM_NAMES,
+  ...CUSTOM_NAMES,
 })
 
 /** 规范键 → 展示名；未登记的回退为键本身（不编造）。 */
