@@ -6,11 +6,12 @@
  * @module src/today-adapter.ts
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { LlmError } from './llm-error-compat.js'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   LlmAdapter,
+  ToolCallId,
   type GenerateOptions,
   type LlmModelInfo,
   type LlmProviderInfo,
@@ -20,11 +21,18 @@ import {
 import type { AccountPool } from './account-pool.js'
 import { getChannelFetcher } from './channel-http-client.js'
 import { isAbortLike } from './aggregate-adapter.js'
-import { buildDsmlSystemPrompt, type DsmlToolSpec } from './dsml.js'
+import { buildDsmlSystemPrompt, DsmlContentExtractor, type DsmlToolSpec } from './dsml.js'
 import { registerAdapterIdempotent } from './llm-register-compat.js'
 import { createModelCatalog, type CatalogEntry, type ModelCatalog } from './model-catalog.js'
 import { collectImages, serializeMessages } from './openai-compat.js'
-import { createDsmlMarkerNormalizer, fixDsmlMarkers, resolveEmptyResponseReason } from './sse.js'
+import {
+  createDsmlMarkerNormalizer,
+  fixDsmlMarkers,
+  hasUsableToolName,
+  normalizeToolArguments,
+  resolveEmptyResponseReason,
+} from './sse.js'
+import type { RpcModelListEntry } from './types.js'
 import { reportLedgerAccount } from './token-ledger.js'
 import {
   TODAY,
@@ -36,9 +44,8 @@ import {
 import {
   TodayUpstreamError,
   ensureTodayModelOption,
-  fetchTodayPricingStatus,
+  fetchTodayModels,
   parseTodayCredential,
-  parseTodayModelsFromPricingStatus,
   pollTodayReply,
   registerTodayCacheCleaner,
   sendTodayMessage,
@@ -134,14 +141,17 @@ interface CatalogCacheEntry {
   at: number
   accountId: string
   credentialKey: string
-  entries: readonly CatalogEntry[]
+  entries: readonly TodayModelEntry[]
   failed: boolean
 }
 
 function toCatalogEntry(model: TodayModelEntry): CatalogEntry {
   return {
     id: model.id,
-    name: model.name,
+    name: model.creditsRate === undefined ? model.name : `${model.name} · x${model.creditsRate}`,
+    bareName: model.name,
+    ...(model.description === undefined ? {} : { description: model.description }),
+    ...(model.badge === undefined ? {} : { badge: model.badge }),
     inputModalities: ['text'] as const,
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
@@ -353,7 +363,7 @@ export class TodayAdapter extends LlmAdapter {
       this.options.accountPool === undefined ? {} : { accountPool: this.options.accountPool },
       {
         product: this.product,
-        loadCatalog: () => this.loadCatalogEntries(),
+        loadCatalog: () => this.catalog(),
         syncCatalog: () => this.syncCatalogEntries(),
         unknownModelInputModalities: () => ['text'] as const,
       },
@@ -369,8 +379,38 @@ export class TodayAdapter extends LlmAdapter {
     return await this.skeletonCatalog.listModels(provider)
   }
 
-  listAllModels(): readonly { id: string; name: string; isFree?: boolean }[] {
-    return this.skeletonCatalog.listAllModels()
+  /** 管理面板保留全部官方模型。路由只使用 listModels 的可选子集。 */
+  listAllModels() {
+    const all = new Map<string, TodayModelEntry>()
+    for (const { entries } of this.lastCatalog) {
+      for (const model of entries) {
+        // ⚠️ **同 id 命中时可选条目优先**：受限账号排在前面时，若直接「先到先得」，
+        // 面板与聚合会拿受限账号的倍率/名称去展示一个**别的账号可选**的模型。
+        // 已选到可选条目后不再被受限条目覆盖（反方向仍允许升级）。
+        if (!all.has(model.id) || (all.get(model.id)?.restriction && !model.restriction)) all.set(model.id, model)
+      }
+    }
+    if (!this.lastCatalog.some((entry) => !entry.failed)) void this.warmCatalog()
+    return Array.from(all.values(), (model) => {
+      const { id, name, description } = toCatalogEntry(model)
+      const accountRestrictions: NonNullable<RpcModelListEntry['accountRestrictions']>[number][] = []
+      for (const { accountId, entries, failed } of this.lastCatalog) {
+        const entry = entries.find((item) => item.id === id)
+        if (entry && !entry.restriction) continue
+        // ⚠️ 「目录读取失败」不能与「目录里本来没有 / 官方禁用」写成同一个原因：
+        // 前者对**每个**模型都产一条限制，面板若显示成「没有该模型」会把 Cookie 401
+        // 与网关 5xx 误报成权限问题（2026-12-19 三审 M6）。
+        accountRestrictions.push({
+          accountId, reason: failed ? 'catalog-failed' : (entry?.restriction ?? 'unavailable'),
+          ...(entry?.resetAt ? { resetAt: entry.resetAt } : {}),
+        })
+      }
+      return {
+        id, name,
+        ...(description ? { description } : {}),
+        ...(accountRestrictions.length ? { accountRestrictions } : {}),
+      }
+    })
   }
 
   async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
@@ -382,7 +422,7 @@ export class TodayAdapter extends LlmAdapter {
     return {
       provider,
       id: model,
-      name: matched?.name ?? known?.name ?? model,
+      name: matched?.bareName ?? matched?.name ?? known?.name ?? model,
       inputModalities: ['text'] as const,
       ...(typeof contextWindow === 'number' && contextWindow > 0 ? { context: { contextWindow } } : {}),
       ...(typeof maxTokens === 'number' && maxTokens > 0 ? { defaultMaxTokens: maxTokens } : {}),
@@ -400,26 +440,18 @@ export class TodayAdapter extends LlmAdapter {
     return await this.catalog()
   }
 
-  private async loadCatalogEntries(): Promise<readonly CatalogEntry[]> {
-    const slots = await this.options.slots()
-    if (slots.length === 0) return []
-    return await this.catalog()
-  }
-
   private syncCatalogEntries(): readonly CatalogEntry[] {
     const seen = new Set<string>()
     const merged: CatalogEntry[] = []
     for (const cached of this.lastCatalog) {
       if (cached.failed) continue
       for (const entry of cached.entries) {
-        if (seen.has(entry.id)) continue
+        if (entry.restriction || seen.has(entry.id)) continue
         seen.add(entry.id)
-        merged.push(entry)
+        merged.push(toCatalogEntry(entry))
       }
     }
-    if (merged.length > 0) return merged
-    void this.warmCatalog()
-    return TODAY_KNOWN_MODELS.map(toCatalogEntry)
+    return merged
   }
 
   private async warmCatalog(): Promise<void> {
@@ -445,10 +477,16 @@ export class TodayAdapter extends LlmAdapter {
 
   private async catalog(): Promise<readonly CatalogEntry[]> {
     const slots = await this.options.slots()
+    /**
+     * ⚠️ **没有账号时不得清空 `lastCatalog`**（2026-12-19 三审 S4）。
+     *
+     * `lastCatalog` 现在是 `listAllModels()` 里 `accountRestrictions` 的**唯一**
+     * 数据源。清空它，「额度耗尽 / 需会员 / 目录读取失败」这些原因会连带消失，
+     * 面板上受限的模型退化成「从未见过」。槽位为空只说明「此刻没有账号可读」，
+     * 不构成「账号目录里没有这个模型」的证据（未知 ≠ 否定）。
+     */
     if (slots.length === 0) return []
     const now = Date.now()
-    const merged: CatalogEntry[] = []
-    const seen = new Set<string>()
     const nextCache: CatalogCacheEntry[] = []
     let anyFailed = false
 
@@ -456,30 +494,41 @@ export class TodayAdapter extends LlmAdapter {
       const credentialKey = todayCredentialFingerprint(slot.credential.cookie_raw)
       const cached = this.lastCatalog.find((item) => item.accountId === slot.accountId
         && item.credentialKey === credentialKey)
-      if (cached !== undefined && now - cached.at < (cached.failed ? WARM_THROTTLE_MS : CATALOG_TTL_MS)) {
+      if (cached !== undefined && now - cached.at < (cached.failed ? WARM_THROTTLE_MS : CATALOG_TTL_MS)
+        && !cached.entries.some((entry) => entry.resetAt !== undefined && entry.resetAt <= now)) {
         nextCache.push(cached)
-        if (cached.failed) { anyFailed = true; continue }
-        for (const entry of cached.entries) {
-          if (seen.has(entry.id)) continue
-          seen.add(entry.id)
-          merged.push(entry)
-        }
+        if (cached.failed) anyFailed = true
         continue
       }
 
       try {
-        const status = await fetchTodayPricingStatus(slot.credential, this.product, {
+        const models = await fetchTodayModels(slot.credential, this.product, {
           fetcher: this.fetcherForAccount(slot.accountId),
+          onIgnored: (ignored) => {
+            /**
+             * ⚠️ **按账号聚合一条**，不逐条刷屏（2026-12-19 双审 M2）：
+             * 目录里的 `mode.*` / `custom.*` / 大写 id 本来就会被丢弃，一次目录里
+             * 可能有几十条。静默丢弃 + 两站都没有兜底目录（作者设计）= 用户只看到「暂无可用模型」，
+             * 库里零字（本次双审的原始问题）。示例只取第一条，够定位形状即可。
+             */
+            this.options.warn?.(
+              `${this.product.id}: 账号 ${slot.accountId} 有 ${ignored.length} 个条目因 ID 形状不符被忽略（示例：${ignored[0]}）`,
+            )
+          },
         })
-        const models = parseTodayModelsFromPricingStatus(status)
-        const entries = models.map(toCatalogEntry)
-        nextCache.push({ at: Date.now(), accountId: slot.accountId, credentialKey, entries, failed: false })
-        for (const entry of entries) {
-          if (seen.has(entry.id)) continue
-          seen.add(entry.id)
-          merged.push(entry)
-        }
-      } catch {
+        nextCache.push({ at: Date.now(), accountId: slot.accountId, credentialKey, entries: models, failed: false })
+      } catch (error) {
+        /**
+         * ⚠️ **目录读取失败必须留痕**（2026-12-19 双审 M2）。
+         *
+         * 本条原本是空 `catch`：两站都没有降级目录（作者明确设计），失败 ⇒
+         * 选择器「暂无可用模型」，而日志里**一个字都没有** —— 用户与维护者都
+         * 无法区分「账号里真没模型」与「这一次读挂了」。
+         */
+        const status = error instanceof TodayUpstreamError ? error.status : undefined
+        this.options.warn?.(
+          `${this.product.id}: 账号 ${slot.accountId} 模型目录读取失败（${status === undefined ? '请求失败' : `HTTP ${status}`}），本轮跳过`,
+        )
         nextCache.push({ at: Date.now(), accountId: slot.accountId, credentialKey, entries: [], failed: true })
         anyFailed = true
       }
@@ -487,7 +536,7 @@ export class TodayAdapter extends LlmAdapter {
 
     this.lastCatalog = nextCache
     if (anyFailed) this.lastCatalogFailAt = now
-    return merged.length > 0 ? merged : TODAY_KNOWN_MODELS.map(toCatalogEntry)
+    return this.syncCatalogEntries()
   }
 
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -516,10 +565,70 @@ export class TodayAdapter extends LlmAdapter {
       throw new LlmError(`${this.product.id}: 请求消息内容为空`, 'BAD_REQUEST')
     }
 
+    /**
+     * ⚠️ **本条判据依赖「是否预热过目录」，冷热进程不对称**（2026-12-19 双审 S3）。
+     *
+     * 冷进程里目录为空 ⇒ **所有账号都 eligible**，同一个固定模型 id 在冷进程
+     * 能发、在热进程可能被判 `BAD_REQUEST`。这与作者的「两站都不静默兜底」是同一件事
+     * 的两面：结构**不改**（去掉判据等于让两站都随便发），改为让报错**带上目录规模**
+     * （「本账号目录 N 项 / 其中可选 M 项」），用户与维护者至少能分辨
+     * 「目录里没有」与「目录读挂了」（后者已由 `cached.failed` 的 fail-open 放行，
+     * 真正的否定只来自**读成功**的目录）。
+     */
+    // 聚合可能复用旧候选。已加载过目录时，不能让过期、查询失败的账号绕过权限检查。
+    //
+    // ⚠️ **新账号窗口**（2026-12-19 三审 M5）：`lastCatalog` 是**按账号**的快照。
+    // 新登录 / 换了 Cookie 的账号在里面根本没有条目 ⇒ 下面的判据会把它当成
+    // 「目录里没有该模型」直接拒掉，而它其实**一次都没被读过**。故前置重读条件里
+    // 必须补一条「有账号（或其凭据指纹）不在快照里」。
+    // 性能：`lastCatalog` 是全账号条目，先建 Set 再比，避免 O(slots × entries)。
+    const now = Date.now()
+    const knownSlots = new Set(this.lastCatalog.map((entry) => `${entry.accountId}\u0000${entry.credentialKey}`))
+    const needsRefresh = this.lastCatalog.some((entry) => now - entry.at >= (entry.failed ? WARM_THROTTLE_MS : CATALOG_TTL_MS)
+      || entry.entries.some((model) => model.resetAt !== undefined && model.resetAt <= now))
+      // 冷进程（`lastCatalog` 为空）**不**在这里拉目录：那本来就走 fail-open，多打一次
+      // 全账号目录只是为了得到「未知」，白白多一次请求与一条告警。
+      || (this.lastCatalog.length > 0
+        && slots.some((slot) => !knownSlots.has(`${slot.accountId}\u0000${todayCredentialFingerprint(slot.credential.cookie_raw)}`)))
+    if (needsRefresh) {
+      await this.catalog()
+    }
+    let catalogTotal = 0
+    let catalogSelectable = 0
+    const eligible = slots.filter((slot) => {
+      const cached = this.lastCatalog.find((entry) => entry.accountId === slot.accountId
+        && entry.credentialKey === todayCredentialFingerprint(slot.credential.cookie_raw))
+      /**
+       * ⚠️ **目录读取失败必须 fail-open**（2026-12-19 三审 F1，AGENTS 三态铁律）。
+       *
+       * 「这个账号的目录里没有该模型」是**否定**，只有真读到一份成功目录才配得上；
+       * 而 `cached.failed`（Cookie 401、网关 5xx/429、网络抖动）是**未知**。
+       * 把它当否定的后果不是少一次重试：失败条目按 `WARM_THROTTLE_MS` 缓存 60s，
+       * 这 60s 内 `catalog()` 不重试、前置重读也不触发 ⇒ 用户看到的是
+       * 「没有该模型（目录 0 项）」，而推理端点当时可能完全正常。
+       */
+      const usable = cached === undefined || cached.failed
+        || cached.entries.some((entry) => entry.id === modelEntry.id && !entry.restriction)
+      if (cached && !usable) {
+        // 两份规模要**出自同一份读数**（分别取 max 会把 A 的总数与 B 的可选数混在一起）。
+        if (cached.entries.length > catalogTotal) {
+          catalogTotal = cached.entries.length
+          catalogSelectable = cached.entries.filter((m) => !m.restriction).length
+        }
+      }
+      return usable
+    })
+    if (eligible.length === 0) {
+      throw new LlmError(
+        `${this.product.id}: 当前账号的可用目录中没有该模型「${modelEntry.id}」`
+          + `（本账号目录 ${catalogTotal} 项 / 其中可选 ${catalogSelectable} 项）`,
+        'BAD_REQUEST',
+      )
+    }
     const tried = new Set<string>()
     const limited: string[] = []
     for (;;) {
-      const slot = slots.find((s) => !tried.has(s.accountId))
+      const slot = eligible.find((s) => !tried.has(s.accountId))
       if (slot === undefined) {
         throw new LlmError(
           `${this.product.id}: 所有账号均受限${limited.length > 0 ? `（${limited.join('、')}）` : ''}`,
@@ -547,13 +656,13 @@ export class TodayAdapter extends LlmAdapter {
           throw wrapped
         }
         if (classified.kind === 'auth') {
-          if (tried.size >= slots.length) throw wrapped
+          if (tried.size >= eligible.length) throw wrapped
           limited.push(`${slot.accountId}(认证失败)`)
           continue
         }
         if (classified.kind === 'server' || classified.kind === 'transport') {
           this.options.warn?.(`${this.product.id}: 账号 ${slot.accountId} ${classified.kind}，换下一个`)
-          if (tried.size >= slots.length) throw wrapped
+          if (tried.size >= eligible.length) throw wrapped
           continue
         }
 
@@ -564,7 +673,7 @@ export class TodayAdapter extends LlmAdapter {
           : Date.now() + defaultCooldown
         await this.options.markLimited?.(slot.accountId, options.model, resetAtMs)
         limited.push(`${slot.accountId}(${classified.kind})`)
-        if (tried.size >= slots.length) throw wrapped
+        if (tried.size >= eligible.length) throw wrapped
       }
     }
   }
@@ -666,22 +775,88 @@ export class TodayAdapter extends LlmAdapter {
       },
     )
 
+    // DSML 提取器：把模型按注入提示词输出的 `<invoke>` 块解析成结构化 tool-call，
+    // 让 harness 真正执行它们（接入前整段 DSML 都只当正文吐出，模型「停住不动」）。
+    //
+    // Today 上游是纯文本轮询、无独立 reasoning 通道，模型把思考写在 `<thought>` 里；
+    // 提取器把两种内容**分别**交回（`reasoning` / `text`）⇒ 本适配器也**分别**建块：
+    //   - `<thought>` 内容 → 独立 `reasoning` 块（`reasoning-delta`，UI 的 Think 区）
+    //   - 其余正文        → `text` 块
+    // ⚠️ **绝不能把两者拼成 `reasoning + text` 一起发 `text-delta`**（PR #253 双审
+    //    B2 实测）：`正文甲<thought>内部推理</thought>正文乙` 会被重排成
+    //    「内部推理正文甲正文乙」—— 推理跑到正文前面，用户看到的回答顺序错乱。
+    //    两路分块后 text 恰好是「正文甲正文乙」、reasoning 恰好是「内部推理」。
+    const dsmlExtractor = new DsmlContentExtractor()
+    // ⚠️ 第二道防线：`createDsmlMarkerNormalizer`（流式安全版 `fixDsmlMarkers`）。
+    //
+    // 提取器内部已对**整段累积缓冲**跑过 `normalizeDsmlText`（协议级归一），所以这
+    // 一层在正常路径上是**幂等的**（规范形再过一遍逐字节不变）；它真正的价值是兜住
+    // 「坏标记被上游切成多帧」这一类 —— `push()` 会把可能构成模式前缀的尾部**扣住**
+    // 不发，等拼齐再判，逐帧出口自己做不到这件事（见 `createDsmlMarkerNormalizer`
+    // 的注释）。同时本文件是正文出口之一，`dsml-normalizer-coverage.spec.ts` 的
+    // ②③ 两条守卫按标识符判据要求每个出口都调用 `dsmlFix` 与 `dsmlFix.flush()`。
     const dsmlFix = createDsmlMarkerNormalizer()
-    let started = false
-    let emittedText = ''
-    const blockIndex = 0
+    let nextIndex = 0
+    let textStarted = false
+    let textIndex = -1
+    let textBody = ''
+    let reasoningStarted = false
+    let reasoningIndex = -1
+    let reasoningBody = ''
+    const toolBlocks: Array<{ index: number; id: string; name: string; arguments: string }> = []
+    /** 解析到了但被 `hasUsableToolName` 过滤掉的调用数（见下方 finish 判据）。 */
+    let droppedUnnamed = 0
 
     for (;;) {
       while (queue.length > 0) {
         const delta = queue.shift()!
-        const fixed = dsmlFix.push(delta)
-        if (fixed.length === 0) continue
-        if (!started) {
-          started = true
-          yield { type: 'block-start', index: blockIndex, blockType: 'text' }
+        const extracted = dsmlExtractor.feed(delta)
+        // 推理出口：独立的 `reasoning` 块（与 `llm-adapter.ts` 的 reasoning 出口同形）。
+        // 提取器已对缓冲做过协议级归一，推理侧不再串 `dsmlFix`（那是正文出口的防线，
+        // 两个流共用同一个实例会让各自的待定缓冲互相污染）。
+        if (extracted.reasoning.length > 0) {
+          if (!reasoningStarted) {
+            reasoningStarted = true
+            reasoningIndex = nextIndex++
+            yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' }
+          }
+          reasoningBody += extracted.reasoning
+          yield { type: 'reasoning-delta', index: reasoningIndex, text: extracted.reasoning }
         }
-        emittedText += fixed
-        yield { type: 'text-delta', index: blockIndex, text: fixed }
+        // 正文出口：先过第二道防线。`push()` 返回的才是「可安全下发」的部分 ——
+        // 它可能为空串（尾部被扣住等下一帧），此时**不能**建块也不能发 delta。
+        if (extracted.text.length > 0) {
+          const visible = dsmlFix.push(extracted.text)
+          if (visible.length > 0) {
+            if (!textStarted) {
+              textStarted = true
+              textIndex = nextIndex++
+              yield { type: 'block-start', index: textIndex, blockType: 'text' }
+            }
+            textBody += visible
+            yield { type: 'text-delta', index: textIndex, text: visible }
+          }
+        }
+        for (const call of extracted.toolCalls) {
+          // 名字不可用的调用**一个 chunk 都不发**（否则 `BlockAssembler` 会组装出
+          // `name:''` 的块污染会话，上游 400 code 11133 会拒绝之后每一次请求），
+          // 但**必须计数**：若整轮别无可用的调用，finish 判据要靠它（见流尾）。
+          if (!hasUsableToolName(call.name)) {
+            droppedUnnamed += 1
+            continue
+          }
+          const index = nextIndex++
+          // DSML 语法没有 provider 签发的 call id，必须自己生成**唯一** id：
+          // harness 的 tool/call ↔ tool/result 配对与 web UI 的工具行渲染都以
+          // callId 为 key。早期实现用 `dsml_${index}`（index 每轮从 0 起）⇒ 跨轮
+          // 重复，`resolveToolPairing` 的 `allResultIds` 是**整批 messages 的全局
+          // Set**，上一轮悬空 call 会被本轮同名结果「认领」（PR #253 双审 C5）。
+          // 沿用 `llm-adapter.ts` 的 `dsml-${randomUUID()}` 先例。
+          const id = `dsml-${randomUUID()}`
+          toolBlocks.push({ index, id, name: call.name, arguments: call.arguments })
+          yield { type: 'block-start', index, blockType: 'tool-call' }
+          yield { type: 'tool-call-delta', index, id: ToolCallId(id), name: call.name, argumentsDelta: call.arguments }
+        }
       }
       if (finished) break
       await new Promise<void>((resolve) => { notify = resolve })
@@ -691,30 +866,64 @@ export class TodayAdapter extends LlmAdapter {
     if (pollError !== undefined) throw pollError
 
     const result = pollResult ?? { text: '', rewritten: false }
+    let authoritativeText: string | undefined
     if (!result.rewritten) {
-      const tail = dsmlFix.flush()
-      if (tail.length > 0) {
-        if (!started) {
-          started = true
-          yield { type: 'block-start', index: blockIndex, blockType: 'text' }
+      const flushed = dsmlExtractor.flush()
+      // 推理残余同样走 reasoning 块（`<thought>` 恰好被流尾截断时）。
+      if (flushed.reasoning.length > 0) {
+        if (!reasoningStarted) {
+          reasoningStarted = true
+          reasoningIndex = nextIndex++
+          yield { type: 'block-start', index: reasoningIndex, blockType: 'reasoning' }
         }
-        emittedText += tail
-        yield { type: 'text-delta', index: blockIndex, text: tail }
+        reasoningBody += flushed.reasoning
+        yield { type: 'reasoning-delta', index: reasoningIndex, text: flushed.reasoning }
       }
-      if (started) {
-        yield { type: 'block-end', index: blockIndex, block: { type: 'text', text: emittedText } }
+      // 正文残余：`push()` 交出归一化后的文本，再 `flush()` 把归一化器**自己**扣住的
+      // 尾部一并放行 —— 少了 `flush()`，恰好以 `<`、`<｜`、`DSML｜` 结尾的正文
+      // 会永久卡在待定缓冲里（守卫 ③ 锁的就是这件事）。
+      const tail = dsmlFix.push(flushed.text) + dsmlFix.flush()
+      if (tail.length > 0) {
+        if (!textStarted) {
+          textStarted = true
+          textIndex = nextIndex++
+          yield { type: 'block-start', index: textIndex, blockType: 'text' }
+        }
+        textBody += tail
+        yield { type: 'text-delta', index: textIndex, text: tail }
       }
     } else {
-      // 上游发生了非前缀改写：丢弃旧缓冲、绝不再切片追加错串；以终态权威全文收尾
+      // 上游发生了非前缀改写：丢弃旧缓冲、绝不再切片追加错串；以终态权威全文收尾。
+      // 工具块基于流式 delta 已发出，无法撤回，维持原样；正文以权威全文覆盖。
+      //
+      // ⚠️ 本分支的正文**刻意不走提取器**：`result.text` 是上游的**终态权威全文**，
+      //    与提取器手里那份流式增量无关（再喂一遍会重复解析、并可能吐出半个块）。
+      //    `fixDsmlMarkers` 已在下面整串归一化，故正文侧不需要流式归一化器参与。
+      //    但归一化器**仍须 flush**（守卫 ③、以及「任何出口都不许丢尾部」的契约）：
+      //    它扣住的待定缓冲来自**已作废的旧增量**，权威全文会整体覆盖正文，
+      //    故这些字符直接丢弃、不再并入正文（并入会与权威全文重复）。
+      dsmlExtractor.flush()
       dsmlFix.flush()
-      const authoritativeText = fixDsmlMarkers(result.text)
-      if (!started && authoritativeText.length > 0) {
-        started = true
-        yield { type: 'block-start', index: blockIndex, blockType: 'text' }
-        yield { type: 'text-delta', index: blockIndex, text: authoritativeText }
+      authoritativeText = fixDsmlMarkers(result.text)
+      if (!textStarted && authoritativeText.length > 0) {
+        textStarted = true
+        textIndex = nextIndex++
+        yield { type: 'block-start', index: textIndex, blockType: 'text' }
+        yield { type: 'text-delta', index: textIndex, text: authoritativeText }
       }
-      if (started) {
-        yield { type: 'block-end', index: blockIndex, block: { type: 'text', text: authoritativeText } }
+    }
+
+    if (reasoningStarted) {
+      yield { type: 'block-end', index: reasoningIndex, block: { type: 'reasoning', text: reasoningBody } }
+    }
+    if (textStarted) {
+      yield { type: 'block-end', index: textIndex, block: { type: 'text', text: authoritativeText ?? textBody } }
+    }
+    for (const tb of toolBlocks) {
+      yield {
+        type: 'block-end',
+        index: tb.index,
+        block: { type: 'tool-call', id: ToolCallId(tb.id), name: tb.name, arguments: normalizeToolArguments(tb.arguments) },
       }
     }
 
@@ -727,7 +936,29 @@ export class TodayAdapter extends LlmAdapter {
       rememberThreadSession(nextKey, sent.threadId, cachedSession?.assistantIds, result.messageId)
     }
 
-    const reason = resolveEmptyResponseReason({ kind: 'stop' }, started ? 1 : 0)
+    const blockCount = (textStarted ? 1 : 0) + (reasoningStarted ? 1 : 0) + toolBlocks.length
+    // ⚠️ **空名调用不得静默消失**（PR #253 双审 B3 / M6）。
+    //
+    // 名字不可用的调用一个 chunk 都不发（理由见流内过滤处），但这带来一个坑：
+    // 若整轮**只有**这种调用，harness 收到的是「有正文 + finish=stop」⇒ 以为模型
+    // 正常答完了、本轮结束（无正文时更会落到 `error/EMPTY_RESPONSE`）—— 模型本意
+    // 明明是调工具，用户看到的却是「无报错中断」或「整块内容凭空消失」。这违反
+    // `dsml.ts` 的元规则「宁可漏判不可误伤」。
+    //
+    // 修法照 `llm-adapter.ts` 的 `droppedUnnamedCalls` 先例：报 `max-tokens`
+    // （可重试），harness 会重试本轮而不是把它当成终态。
+    // ⚠️ 必须在 `resolveEmptyResponseReason` **之前**判定 —— 那个 helper 只在
+    //    `kind === 'stop'` 时改写，先算 stop 会让它把这条判据吃掉。
+    if (droppedUnnamed > 0 && toolBlocks.length === 0) {
+      this.options.warn?.(
+        `${this.product.id}: 模型输出了 ${droppedUnnamed} 个无工具名的调用，已丢弃并改报 max-tokens 以便重试`,
+      )
+    }
+    const reason = toolBlocks.length > 0
+      ? { kind: 'tool-calls' as const }
+      : droppedUnnamed > 0
+        ? { kind: 'max-tokens' as const }
+        : resolveEmptyResponseReason({ kind: 'stop' as const }, blockCount)
     yield { type: 'usage', usage: { inputTokens: 0, outputTokens: 0 } }
     yield { type: 'finish', reason }
   }

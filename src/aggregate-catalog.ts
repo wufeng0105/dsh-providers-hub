@@ -18,6 +18,7 @@
  */
 
 import { canonicalDisplayName, canonicalKeyFor } from './canonical-models.js'
+import { sourceKey, type ModelAlias } from './aggregate-aliases.js'
 import { priceFactorFromName } from './aggregate-core.js'
 
 /** 一条候选：某个渠道下承载该虚拟模型的那个真实模型。 */
@@ -30,6 +31,8 @@ export interface CandidateEntry {
   realName: string
   /** 倍率（`priceFactorFromName` 的结果，`Infinity` = 无标注）。 */
   price: number
+  /** 自定义映射前的规范键，供面板展示。 */
+  defaultKey?: string
   /** 归属来源：`patch` 的条目应在面板上标 `⚠️补丁` 供人工核查。 */
   via: 'id' | 'name' | 'patch'
 }
@@ -106,6 +109,34 @@ export function buildVirtualModels(
     }
   }
 
+  return sortedModels(byKey)
+}
+
+/** 只对已入选的真实候选应用一次覆盖，目标键不会再次作为来源重定向。 */
+export function applyModelAliases(
+  base: VirtualModel[], aliases?: ReadonlyMap<string, ModelAlias>,
+  names?: ReadonlyMap<string, string>,
+): VirtualModel[] {
+  if (!aliases?.size && !names?.size) return base
+  const byKey = new Map<string, CandidateEntry[]>()
+  for (const { key, candidates } of base) {
+    for (const c of candidates) {
+      const rule = aliases?.get(sourceKey(c))
+      const target = rule?.target ?? key
+      const list = byKey.get(target) ?? []
+      // ⚠️ `defaultKey` **只对覆盖过的候选**存在：普通候选推的是**原对象**（不加键）。
+      //    ⇒ 下游（`describeCatalog` 的 RPC 投影）必须保持同一口径，**不要**写成
+      //    `{ defaultKey: candidate.defaultKey }` —— 那会给每条普通候选留下一个
+      //    「存在但 undefined」的自有键，`JSON.stringify` 又把它丢掉 ⇒ 宿主内存里的
+      //    目录与面板拿到的目录在 `toEqual` / `hasOwnProperty` 两类判据上分叉。
+      list.push(rule ? { ...c, defaultKey: key } : c)
+      byKey.set(target, list)
+    }
+  }
+  return sortedModels(byKey, names)
+}
+
+function sortedModels(byKey: Map<string, CandidateEntry[]>, names?: ReadonlyMap<string, string>): VirtualModel[] {
   const models: VirtualModel[] = []
   for (const [key, candidates] of byKey.entries()) {
     // 同一虚拟模型下**同一个渠道**理论上可能有两条候选 —— 都保留，让用户在
@@ -124,7 +155,7 @@ export function buildVirtualModels(
     candidates.sort((a, b) => (a.provider !== b.provider
       ? a.provider.localeCompare(b.provider)
       : a.realId.localeCompare(b.realId)))
-    models.push({ key, name: canonicalDisplayName(key), candidates })
+    models.push({ key, name: names?.get(key) ?? canonicalDisplayName(key), candidates })
   }
   // 候选数降序；同数按 key 升序（稳定结果，便于断言与面板顺序稳定）。
   models.sort((a, b) => (b.candidates.length !== a.candidates.length

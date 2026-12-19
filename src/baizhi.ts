@@ -258,6 +258,55 @@ const QUOTA_WORDING = ['quota', 'insufficient', '余额', '额度', '积分', '�
 const AUTH_WORDING = ['invalid api key', 'invalid x-api-key', 'unauthorized', 'authentication', '鉴权', '未授权']
 
 /**
+ * 400/422 专属的**额度文案**判据（与 minimax / loomy 同口径，2026-12-17）。
+ *
+ * ## 为什么需要它（真实报障：`400 + {"message":"余额不足"}`）
+ *
+ * 原 `classifyBaizhiError` 对 400/422 **状态码优先**，直接归 `invalid_request`，
+ * **从不进**文案通道 ⇒ 「余额不足」被报成 `BAD_REQUEST`（不可重试码）⇒ 宿主
+ * `dsh-llm-retry` 与 powerdsh 重试器都据此收场，用户体感「被打断」。
+ *
+ * ## 判据必须窄（同 minimax/loomy 的教训）
+ *
+ * ⚠️ 不能直接拿 `QUOTA_WORDING` 里的裸 `insufficient` 去判 400：
+ * 「上下文窗口 insufficient」这类**请求错**会误判成额度，把一次参数错误
+ * 写成次日 0 点冷却（「全池被封」的形态）。故：
+ * - `insufficient` 必须与「钱」义词（point / credit / balance / quota）共现才算额度；
+ * - ⚠️ **`tokens?` 不算「钱」义词**（2026-12-18 复审实测）：
+ *   `insufficient tokens for model x` / `insufficient tokens to complete the request`
+ *   是**上下文/输入长度**的话术，曾被判成 quota ⇒ 换号 + 写次日 0 点冷却
+ *   （全池该模型封到次日，AGENTS.md §5.1 的「全池被封」形态）。
+ *   `max_tokens` / `input_tokens` 本来就只是参数字段名。
+ * - 中文用「余额/额度/积分 + 不足/耗尽」的组合，不是裸「余额」。
+ *
+ * ⚠️ 上下文超限必须先判：`isBaizhiContextOverflow` 命中一律 `invalid_request`
+ * （换号无用，要升级成 `CONTEXT_WINDOW_EXCEEDED`），绝不能在额度判据里被抢走。
+ */
+function baizhiQuotaText(lower: string): boolean {
+  // ① `insufficient` 与钱义词共现（point/credit/balance/quota 用子串）。
+  //    ⚠️ 特意**不含** `tokens?`：见上方注释（会误伤上下文超限的话术）。
+  if (lower.includes('insufficient')) {
+    const moneyWords = ['point', 'credit', 'balance', 'quota']
+    if (moneyWords.some((word) => lower.includes(word))) return true
+  }
+  // ② 明确额度短语（不含 insufficient）。
+  if (lower.includes('credits exhausted')
+    || lower.includes('balance is too low')
+    || lower.includes('balance not enough')
+    || lower.includes('not enough balance')
+    || lower.includes('not enough credit')
+    || lower.includes('out of credits')) return true
+  // ③ 中文「钱义词 + 不足/耗尽」组合。
+  for (const word of ['积分', '额度', '余额']) {
+    if (lower.includes(word) && (lower.includes('不足') || lower.includes('耗尽'))) return true
+  }
+  // ④ quota exceeded / exhausted。
+  if (lower.includes('quota')
+    && (lower.includes('exceeded') || lower.includes('exhausted'))) return true
+  return false
+}
+
+/**
  * 按 HTTP 状态（附文案兜底）给失败分类。
  *
  * 判定顺序与仓库其它 provider 一致：**状态码优先**，状态码表达不出语义时
@@ -268,7 +317,7 @@ const AUTH_WORDING = ['invalid api key', 'invalid x-api-key', 'unauthorized', 'a
  * | 401/403 | auth | ✓ | ✗ |
  * | 402 | quota | ✓ | ✓ |
  * | 429 | rate_limit | ✓ | ✓ |
- * | 400/422 | invalid_request | ✗ | ✗ |
+ * | 400/422 | quota（额度文案命中）/ invalid_request（其余） | quota ✓、invalid ✗ | quota ✓、invalid ✗ |
  * | ≥500 | server | ✓ | ✗ |
  * | 0（fetch 抛错） | transport | ✓ | ✗ |
  */
@@ -283,7 +332,30 @@ export function classifyBaizhiError(
   if (status === 401 || status === 403) return { kind: 'auth', detail, ...withRetry }
   if (status === 402) return { kind: 'quota', detail, ...withRetry }
   if (status === 429) return { kind: 'rate_limit', detail, ...withRetry }
-  if (status === 400 || status === 422) return { kind: 'invalid_request', detail, ...withRetry }
+  if (status === 400 || status === 422) {
+    // ⚠️ **400/422 先走文案通道，再归 invalid_request**（2026-12-17，真实报障）。
+    //
+    // 百智云把「余额不足」回成 **HTTP 400 + 文案**（`{"type":"error","error":{
+    // "type":"invalid_request_error","message":"余额不足"}}`）。原实现状态码优先，
+    // 一律归 `invalid_request` ⇒ 报 `BAD_REQUEST`（**不在**宿主
+    // `DEFAULT_RETRYABLE_CODES`）⇒ 宿主 `dsh-llm-retry` 与 powerdsh 重试器都
+    // 据此收场，用户体感「JetHub 打断了其他插件的自动重试」。
+    //
+    // 判据与 minimax / loomy 同口径：**额度文案命中 ⇒ quota**（`QUOTA_EXCEEDED`，
+    // 可换号 + 写次日 0 点冷却，宿主/重试器至少能接手），否则按上下文超限/坏请求。
+    // 顺序不可颠倒：上下文超限要先判（它要升级成 `CONTEXT_WINDOW_EXCEEDED`，
+    // 不能被额度判据抢走）。
+    // ⚠️ **上下文超限必须先判**（2026-12-18 复审实测：注释承诺了、实现里没调）：
+    //    命中一律 invalid_request（换号无用；`baizhiErrorCode` 会按
+    //    `isBaizhiContextOverflow` 升级成 `CONTEXT_WINDOW_EXCEEDED`）—— 否则
+    //    「maximum context length … insufficient tokens …」会被下面的额度判据抢走。
+    if (isBaizhiContextOverflow(detail)) return { kind: 'invalid_request', detail, ...withRetry }
+    const lower = detail.toLowerCase()
+    if (baizhiQuotaText(lower)) return { kind: 'quota', detail, ...withRetry }
+    // 其余归 invalid_request；`baizhiErrorCode` 会按 `isBaizhiContextOverflow`
+    // 把它升级成 `CONTEXT_WINDOW_EXCEEDED`。
+    return { kind: 'invalid_request', detail, ...withRetry }
+  }
   if (status >= 500) return { kind: 'server', detail, ...withRetry }
   if (status === 0) return { kind: 'transport', detail, ...withRetry }
 

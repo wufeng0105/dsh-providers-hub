@@ -48,6 +48,7 @@ import {
   fetchMinimaxForcedLoginUrl,
   type MinimaxDeviceAuthorization,
 } from './minimax-oauth.js'
+import { resolveServiceName, ownAccountPool } from './service-name.js'
 
 /**
  * 过期信息提取器（供共享实现 `refreshAccountWithReconcile` 用）。
@@ -336,7 +337,7 @@ export class MinimaxAuth extends Service {
 
   constructor(ctx: Context, private readonly options: MinimaxAuthOptions = {}) {
     const product = options.product ?? MINIMAX
-    super(ctx, options.serviceName ?? `${product.id}Auth`)
+    super(ctx, resolveServiceName(ctx, options.serviceName ?? `${product.id}Auth`))
     this.product = product
     this.credentialRefName = product.defaultCredentialRef
     this.journalHome = options.journalHome
@@ -471,10 +472,10 @@ export class MinimaxAuth extends Service {
   async persistLogin(
     credential: MinimaxCredential,
     options: { refName: string; nickname?: string; accountId?: string },
-  ): Promise<{ accountId?: string; nickname?: string; userId?: string }> {
+  ): Promise<{ accountId?: string; nickname?: string; userId?: string; realUserId?: string }> {
     // ⚠️ 与 `fetchModels` 同一份 XFF 取法（`typeof` 判一下：单测/旧接线可能传
     //    只实现部分方法的池替身，直接 `.minimaxXff()` 会抛 TypeError）。
-    const pool = this.ctx.accountPool
+    const pool = ownAccountPool<AccountPool>(this.ctx)
     const xff = typeof pool?.minimaxXff === 'function' ? pool.minimaxXff() : undefined
     // ⚠️ 查不到（含抛错、401、非 JSON、空 name）一律 `undefined`，不阻塞登录。
     const identity = options.nickname === undefined
@@ -495,6 +496,9 @@ export class MinimaxAuth extends Service {
       //    `identity.userId` 一直拿得到（`GET /v1/api/user/info` 的 `userID`），
       //    但此前**只用来拼昵称、随后被丢弃** ⇒ 去重无从下手。
       ...identity?.userId === undefined ? {} : { user_id: identity.userId },
+      // ⚠️ `real_user_id` 是官方签到签名里 `user_id` query 的取值（`realUserID`），
+      //    与去重判据 `user_id`（`userID`）**不是同一个值**，两者都要落盘。
+      ...identity?.realUserId === undefined ? {} : { real_user_id: identity.realUserId },
     }
     await this.ctx.credentials.set(credentialRef(options.refName), JSON.stringify(payload))
     this.lastRefreshError = undefined
@@ -502,6 +506,7 @@ export class MinimaxAuth extends Service {
       ...credential.account_id === undefined ? {} : { accountId: credential.account_id },
       ...nickname === undefined ? {} : { nickname },
       ...identity?.userId === undefined ? {} : { userId: identity.userId },
+      ...identity?.realUserId === undefined ? {} : { realUserId: identity.realUserId },
     }
   }
 
@@ -1330,7 +1335,7 @@ export class MinimaxAuth extends Service {
        */
       // ⚠️ 用 `typeof` 判一下：单测/旧接线可能传只实现部分方法的池替身，
       //    直接 `.minimaxXff()` 会在那种替身上抛 `TypeError`（`?.` 挡不住）。
-      const pool = this.ctx.accountPool
+      const pool = ownAccountPool<AccountPool>(this.ctx)
       const xff = typeof pool?.minimaxXff === 'function' ? pool.minimaxXff() : undefined
       let geoRouted = false
       const response = await minimaxFetch(
@@ -1459,7 +1464,7 @@ export class MinimaxAuth extends Service {
     }
 
     // ⚠️ 与 `fetchModels` / `persistLogin` **同一份** XFF 取法。
-    const xffPool = this.ctx.accountPool
+    const xffPool = ownAccountPool<AccountPool>(this.ctx)
     const xff = typeof xffPool?.minimaxXff === 'function' ? xffPool.minimaxXff() : undefined
 
     for (const entry of entries) {
@@ -1509,7 +1514,9 @@ export class MinimaxAuth extends Service {
         const needsNicknameBackfill = (credential as { nickname?: string }).nickname !== identity.name
         const needsUserIdBackfill = identity.userId !== undefined
           && (credential as { user_id?: string }).user_id !== identity.userId
-        if (needsNicknameBackfill || needsUserIdBackfill) {
+        const needsRealUserIdBackfill = identity.realUserId !== undefined
+          && (credential as { real_user_id?: string }).real_user_id !== identity.realUserId
+        if (needsNicknameBackfill || needsUserIdBackfill || needsRealUserIdBackfill) {
           /**
            * ⚠️⚠️ **写盘前必须重读凭据（CAS）** —— 2026-10-27 审计打穿的真缺陷。
            *
@@ -1573,6 +1580,7 @@ export class MinimaxAuth extends Service {
                 ...latestCredential,
                 nickname: identity.name,
                 ...identity.userId === undefined ? {} : { user_id: identity.userId },
+                ...identity.realUserId === undefined ? {} : { real_user_id: identity.realUserId },
               }),
             )
           }

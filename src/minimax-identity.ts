@@ -17,7 +17,8 @@
  * Authorization: Bearer <access_token>
  * ```
  *
- * 只需 Bearer —— **不需要**官方客户端那套 `yy` / `x-timestamp` / `x-signature` 签名头。
+ * 只需 Bearer —— **不需要**官方客户端那套 `yy` / `x-timestamp` / `x-signature` 签名头
+ * （该签名只用于每日签到端点，见 `src/minimax-signin.ts`）。
  *
  * ## ⚠️⚠️ 判据为什么落在 `name` 非空，而不是 `statusInfo` 无错码
  *
@@ -82,6 +83,14 @@ export interface MinimaxUserIdentity {
   name: string
   /** 上游 `userID`（排障用；不用于展示，因为它同样不可读作人话）。 */
   userId?: string
+  /**
+   * 上游 `realUserID`（官方 CLI `bQe()` 签到时 `user_id` query 的取值）。
+   *
+   * ⚠️ 与 `userId` 不同：真机实测两者形态与值都不同（`ZDxY6oEjmoaX` vs
+   * `560979762519912454`）。`userId` 仍是同账号去重判据（`credential.user_id`），
+   * `realUserId` 另存 `credential.real_user_id`，签到时优先用它。
+   */
+  realUserId?: string
 }
 
 /** 从任意形状的响应里安全取一个非空字符串。 */
@@ -132,7 +141,12 @@ export function parseMinimaxUserIdentity(payload: unknown): MinimaxUserIdentity 
   if (name === undefined) return undefined
 
   const userId = nonEmptyString(userInfo.userID)
-  return userId === undefined ? { name } : { name, userId }
+  const realUserId = nonEmptyString(userInfo.realUserID)
+  return {
+    name,
+    ...userId === undefined ? {} : { userId },
+    ...realUserId === undefined ? {} : { realUserId },
+  }
 }
 
 /**

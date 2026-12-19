@@ -449,6 +449,7 @@ import type {
   RpcPermanentLockResponse,
   RpcModelListRequest,
   RpcModelListResponse,
+  RpcModelListEntry,
   RpcModelSetDisabledRequest,
   RpcModelSetDisabledResponse,
   RpcAggregateCatalogResponse,
@@ -2493,7 +2494,16 @@ export function registerJetHubRpc(
  * 只声明用到的方法（结构化类型），避免让本模块依赖五个具体适配器类。
  */
 export interface ModelCatalogSource {
-  listAllModels(): readonly { id: string; name: string; isFree?: boolean }[]
+  /**
+   * 全量目录（同步、零网络）。
+   *
+   * ⚠️ **可能滞后一个刷新周期**：它读的是「上一次目录读数」的快照，不自己发请求，
+   * 因此 `accountRestrictions[].resetAt` 这类**随时间失效**的字段可能仍是旧值
+   * （`model.list` 因为先走 `listModels()` 的自愈路径，看到的是已刷新的那一份）。
+   * 需要「此刻的权威读数」时用 `listModels()` / `refreshCatalog()`；
+   * 这里刻意**不做二次刷新**，否则每次面板渲染都会打一遍全部账号的目录请求。
+   */
+  listAllModels(): readonly Pick<RpcModelListEntry, 'id' | 'name' | 'isFree' | 'description' | 'accountRestrictions'>[]
   /**
    * ★ 本家目录里的**未决**活动候选（方案 A 的悬停出口）。
    *
@@ -2542,27 +2552,10 @@ export interface ModelCatalogSource {
    * ⚠️ 必须是**只读且零余额查询**的（规格 §8.3）：面板挂载时会调它。
    * 其余 14 家不实现本方法，故这里声明为可选（结构化类型，不影响它们）。
    */
-  describeCatalog?(force?: boolean, signal?: AbortSignal): Promise<{
-    models: Array<{
-      canonicalId: string
-      name: string
-      candidates: Array<{
-        provider: string
-        realId: string
-        realName: string
-        price: number
-        viaPatch: boolean
-        rejected: boolean
-        /** 三态门控（宿主判定的**权威**结果，客户端只渲染）。 */
-        state: 'allowed' | 'rejected' | 'default-rejected'
-        /** 该渠道是否已接入临期折算（客户端据此决定「关掉时写哪张表」）。 */
-        expiryWired: boolean
-      }>
-      /** 该模型的**手工顺序**（宿主已按当前候选集过滤）。 */
-      order: string[]
-    }>
-    orderMode: 'expiry' | 'manual'
-  }>
+  describeCatalog?(force?: boolean, signal?: AbortSignal): Promise<RpcAggregateCatalogResponse>
+  setAlias?(payload: unknown): Promise<void>
+  editAliases?(action: import('./aggregate-aliases.js').GroupAction, payload: unknown): Promise<void>
+  gateKey?(canonicalId: string, provider: string, realId: string): string
   /**
    * 清空选型缓存（**可选** —— 只有聚合适配器实现它）。
    *
@@ -2638,7 +2631,7 @@ export interface ModelCatalogSource {
    *
    * @param canonicalId - 省略时返回「最近一次任意虚拟模型的转发渠道」。
    */
-  activeProvider?(canonicalId?: string): string | null
+  activeProvider?(canonicalId?: string, sessionId?: string): string | null
   /**
    * 「按临期排序」用的候选到期时刻（**可选** —— 只有聚合适配器实现它）。
    *
@@ -11743,7 +11736,7 @@ function registerJetHubEndpoints(
           ? new Set([...models.map((model) => model.id), ...all.map((model) => model.id)])
           : undefined
         const stillOnSale = (id: string): boolean => onSale === undefined || onSale.has(id)
-        let catalog: Array<{ id: string; name: string; description?: string; isFree?: boolean }>
+        let catalog: Array<ReturnType<ModelCatalogSource['listAllModels']>[number]>
         if (all !== undefined) {
           catalog = [...all]
           // ⚠️⚠️ **介绍必须在这里按 id 从 `listModels()` 补回来**（2026-11-18 双审计 + 真机复核，GitHub PR #115）。
@@ -11852,6 +11845,7 @@ function registerJetHubEndpoints(
           models: catalog.map((model) => ({
             id: model.id,
             name: model.name,
+            ...model.accountRestrictions?.length ? { accountRestrictions: model.accountRestrictions } : {},
             // ⚠️ 模型介绍**照实透传**（2026-11-17）：只有适配器真读到才写，
             //    缺失时不落键 ⇒ 客户端保持旧布局（不画空的第二行）。
             //    ⚠️ 文案不改写，也不据它推断活动（见 `types.ts` 的字段注释）。
@@ -13097,6 +13091,29 @@ function registerJetHubEndpoints(
         return { ok: true, value }
       }
 
+      case 'aggregate.createGroup':
+      case 'aggregate.renameGroup':
+      case 'aggregate.deleteGroup':
+      case 'aggregate.mergeGroup':
+      case 'aggregate.moveCandidates':
+      case 'aggregate.clearName':
+      case 'aggregate.setAlias': {
+        const source = modelAdapters?.['aggregate']
+        const action = method.slice('aggregate.'.length) as import('./aggregate-aliases.js').GroupAction | 'setAlias'
+        if (!(action === 'setAlias' ? source?.setAlias : source?.editAliases)) {
+          return { ok: false, error: { code: 'unavailable', message: '聚合映射不可用' } }
+        }
+        try {
+          if (action === 'setAlias') await source!.setAlias!(payload)
+          else await source!.editAliases!(action, payload)
+          invalidateCatalogCache(AGGREGATE_PROVIDER)
+          return { ok: true, value: {} }
+        } catch (error) {
+          const message = error instanceof Error && !('code' in error) ? error.message : '保存映射失败，请检查配置目录权限'
+          return { ok: false, error: { code: 'bad-request', message } }
+        }
+      }
+
       case 'aggregate.setRejected': {
         const req = payload as RpcAggregateSetRejectedRequest
         if (typeof req?.canonicalId !== 'string' || req.canonicalId.length === 0
@@ -13107,7 +13124,8 @@ function registerJetHubEndpoints(
             error: { code: 'bad-request', message: 'canonicalId / provider / realId 必填' },
           }
         }
-        await pool.setAggregateRejected(req.canonicalId, req.provider, req.realId, req.rejected === true)
+        const gateKey = modelAdapters?.['aggregate']?.gateKey?.(req.canonicalId, req.provider, req.realId) ?? req.canonicalId
+        await pool.setAggregateRejected(gateKey, req.provider, req.realId, req.rejected === true)
         ctx.logger.info(
           `[jet-hub] 聚合：${req.rejected === true ? '拒绝' : '恢复'} `
           + `${req.canonicalId} 的候选 ${req.provider}/${req.realId}`,
@@ -13201,7 +13219,8 @@ function registerJetHubEndpoints(
             error: { code: 'bad-request', message: 'canonicalId / provider / realId 必填' },
           }
         }
-        await pool.setAggregateAllowed(req.canonicalId, req.provider, req.realId, req.allowed === true)
+        const gateKey = modelAdapters?.['aggregate']?.gateKey?.(req.canonicalId, req.provider, req.realId) ?? req.canonicalId
+        await pool.setAggregateAllowed(gateKey, req.provider, req.realId, req.allowed === true)
         ctx.logger.info(
           `[jet-hub] 聚合：${req.allowed === true ? '手工打开' : '取消手工打开'} `
           + `${req.canonicalId} 的候选 ${req.provider}/${req.realId}`,
@@ -13318,8 +13337,12 @@ function registerJetHubEndpoints(
         //    为它报错会让会话输入区出现无意义的错误（本仓库对「非关键路径失败」
         //    的既有取向是安静降级，见 `usage-badge.js` 的目录解析注释）。
         const canonicalId = (payload as { canonicalId?: unknown } | undefined)?.canonicalId
+        const sessionId = (payload as { sessionId?: unknown } | undefined)?.sessionId
         const provider = typeof canonicalId === 'string' && canonicalId.length > 0
-          ? (source?.activeProvider?.(canonicalId) ?? null)
+          ? (source?.activeProvider?.(
+            canonicalId,
+            typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : undefined,
+          ) ?? null)
           : (source?.activeProvider?.() ?? null)
         const value: RpcAggregateActiveProviderResponse = { provider }
         return { ok: true, value }
@@ -14993,5 +15016,4 @@ function reply(rpcId: string, result: unknown): Response {
   }
   return Response.json({ type: 'server-response', rpcId, result: value })
 }
-
 

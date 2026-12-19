@@ -565,6 +565,8 @@ export function UsageBadge(props) {
    * ⚠️ 其余 15 家的徽标不用它（它们只有一份余额，与模型无关）。
    */
   const modelId = state?.current?.model;
+  /** 当前**会话** id（查「这个会话」上次实际用的渠道；缺省退回按模型键的旧语义）。 */
+  const sessionId = props.sessionId;
   /**
    * 聚合 provider 的**重定向**（P3）：把 `aggregate` 解析成它上次**实际**转发成功的渠道。
    *
@@ -648,10 +650,12 @@ export function UsageBadge(props) {
     let timer = null;
     const refresh = () => {
       Promise.resolve()
-        // ⚠️ 传当前模型的 id：不传就拿不到「这个模型」的渠道（见上面的报障）。
+        // ⚠️ 传当前模型的 id 与会话 id：不传模型 id 就拿不到「这个模型」的渠道
+        //   （2026-10-16 报障）；不传会话 id 就会显示**别的会话**最后走成功的渠道
+        //   （2026-12-18 报障：胶囊显示 Loomy，而当前会话实际用的是别家）。
         //    ⚠️ `model` 缺失时传 `undefined` ⇒ 端点回 `{}` ⇒ 退回旧的全局语义
         //   （客户端降级，不是崩溃）。
-        .then(() => readActiveProvider(modelId))
+        .then(() => readActiveProvider(modelId, sessionId))
         .then((value) => {
           if (!alive) return;
           setActiveProvider(value?.provider ?? null);
@@ -671,7 +675,10 @@ export function UsageBadge(props) {
     // ⚠️ 依赖 `isAggregate`：非聚合时不该发这个请求（其余 15 家的行为逐字不变）。
     // ⚠️ **依赖必须含 `modelId`**：用户切换模型时徽标要立刻按**新模型**重查，
     //    否则它会一直显示旧模型的渠道（与「定时器常驻」那条需求同因）。
-  }, [isAggregate, readActiveProvider, modelId]);
+    // ⚠️ **依赖必须含 `sessionId`**（2026-12-18 复审）：切会话而模型不变时 effect
+    //    不重跑 ⇒ 60s 轮询沿用旧 sessionId ⇒ 仍显示**别的会话**的渠道
+    //   （与 2026-10-16 加 modelId 的成因同类）。
+  }, [isAggregate, readActiveProvider, modelId, sessionId]);
 
   /**
    * 轮询「这个渠道被关掉了吗」。

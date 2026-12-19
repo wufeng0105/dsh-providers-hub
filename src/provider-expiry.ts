@@ -31,10 +31,13 @@
  * ## ⚠️ 只覆盖**已接入临期折算**的渠道（刻意不在此写数字：权威是
  * `aggregate-expiry.ts` 的 `WIRED_EXPIRY_PROVIDERS`，抄一份必然漂移）
  *
- * 未接入的渠道（`qoder` / `qodercn` / `cline` / `raccoon` / `minimax` /
- * `gemini` / `opencode`）**刻意缺席**：它们的余额响应没有跨账号的到期口径
- *（见 `aggregate-expiry.ts` 的逐渠道判据表）。缺席的**运行时后果**是
- * `credentialExpiry` 返回 `UNUSABLE`（该候选本轮被剔除）。
+ * 未接入的渠道（`cline` / `codely` / `gemini` / `opencode` / `qiniu` /
+ * `qurwork`）**刻意缺席**：它们的余额响应没有跨账号的到期口径（`qiniu` 甚至
+ * 没有余额端点，见 `aggregate-expiry.ts` 的逐渠道判据表与
+ * `expiry-runtime-parity.spec.ts` 的 `NOT_EXPIRY_WIRED` 逐条理由）。
+ * 缺席的**运行时后果**是 `credentialExpiry` 返回 `UNUSABLE`（该候选本轮被剔除）。
+ * ⚠️ `qoder` / `qodercn` / `minimax` / `minimaxintl` / `raccoon` / `deveco`
+ * **都已接入**（旧注释把前四家与 raccoon 当作未接入样本，已过期）。
  *
  * ## ⚠️⚠️ **但「哪些虚拟模型可以播报」不由本表派生**（2026-10-08 设计复审更正）
  *
@@ -84,6 +87,9 @@ import {
   agnescodeExpiry,
   todayExpiry,
   doubaoExpiry,
+  // ⚠️ 商汤小浣熊 / DevEco Code（2026-12-19 新增）：两家均无逐包到期时间。
+  raccoonExpiry,
+  devecoExpiry,
 } from './aggregate-expiry.js'
 // ⚠️ AgnesCode（2026-11-19）：两站共用同一个折算原语，但**必须各传各的 product**
 //（账号池不互通、域名族不同）。
@@ -92,6 +98,9 @@ import type { AgnescodeCredential } from './agnescode.js'
 import { TODAY, TODAY_INTL } from './today-product.js'
 import type { TodayCredential } from './today.js'
 import type { DoubaoCredential } from './doubao.js'
+// ⚠️ 商汤小浣熊 / DevEco Code（2026-12-19 新增）。
+import type { RaccoonCredential } from './raccoon.js'
+import type { DevecoCredential } from './deveco.js'
 // ⚠️ Qoder（国际版 / 中国版，2026-10-20 新增）：与 minimax 同款 —— 两站共用
 //    同一套 `src/qoder*.ts` 实现，差异全在 `src/qoder-product.ts` 的
 //    `QODER` / `QODER_CN` 常量（域名 / client_id / 模型表）。
@@ -372,6 +381,25 @@ export function createProviderExpiry(deps: ProviderExpiryDeps = {}): Readonly<Re
     doubao: {
       credentialExpiry: (c, context) => doubaoExpiry(
         c as DoubaoCredential,
+        context?.cachedBalance === undefined
+          ? undefined
+          : () => context.cachedBalance!(context.accountId) as Promise<CreditBalance | null | undefined>,
+      ),
+    },
+    // ⚠️ 商汤小浣熊 / DevEco Code（2026-12-19）：无逐包到期时间，折算走
+    //    「有余额即 NEVER、烧光即 UNUSABLE」（与 modelscope / marvis 同格）。
+    //    三处必须同改（本表 + `WIRED_EXPIRY_PROVIDERS` + 折算原语）。
+    raccoon: {
+      credentialExpiry: (c, context) => raccoonExpiry(
+        c as RaccoonCredential,
+        context?.cachedBalance === undefined
+          ? undefined
+          : () => context.cachedBalance!(context.accountId) as Promise<CreditBalance | null | undefined>,
+      ),
+    },
+    deveco: {
+      credentialExpiry: (c, context) => devecoExpiry(
+        c as DevecoCredential,
         context?.cachedBalance === undefined
           ? undefined
           : () => context.cachedBalance!(context.accountId) as Promise<CreditBalance | null | undefined>,

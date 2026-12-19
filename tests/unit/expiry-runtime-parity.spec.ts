@@ -106,9 +106,12 @@ const EXPECTED_WIRED = [
   //    有余额即 `NEVER`、烧光即 `UNUSABLE`。
   //    ⚠️ 三处必须同改：本清单 + `WIRED_EXPIRY_PROVIDERS` + `createProviderExpiry()`。
   //    ⚠️ 两站各占一项：账池不互通、域名族不同（`*.agnes-ai.cn` / `*.agnes-ai.com`）。
-  'accio', 'agnescode', 'agnescodeintl', 'astudio', 'autoclaw', 'autoclawintl', 'baizhi', 'buddy', 'codearts', 'doubao',
+  'accio', 'agnescode', 'agnescodeintl', 'astudio', 'autoclaw', 'autoclawintl', 'baizhi', 'buddy', 'codearts',
+  // ⚠️ 商汤小浣熊 / DevEco Code（2026-12-19）：无逐包到期时间，走有余额即 NEVER 口径。
+  'deveco', 'doubao',
   'lobsterai', 'loomy', 'magicrew', 'magicrewintl', 'marvis', 'minimax', 'minimaxintl',
   'modelscope', 'monkeycode', 'monkeycodeintl', 'officeace', 'qoder', 'qodercn',
+  'raccoon',
   'today', 'todayintl', 'trae', 'workbuddy', 'zcode',
 ]
 
@@ -195,23 +198,24 @@ describe('★ 不变式一：清单 == runtime 里挂了 expiry 域的渠道（�
 
   it('⚠️ 未接入的渠道（清单外）在 runtime 里也**没有** expiry 域', () => {
     applyOnce()
-    // raccoon / cline / gemini 是真实渠道但未接入折算；aggregate / auto 是虚拟 provider。
+    // cline / gemini 是真实渠道但未接入折算；aggregate / auto 是虚拟 provider。
     // ⚠️ qoder / qodercn **已于 2026-10-20 移出本名单**（它们接入后必须有
     //    expiry 域）—— 留着会与不变式一互相矛盾。本名单只列**当前确实未接入**的。
-    for (const id of ['raccoon', 'cline', 'gemini']) {
+    // ⚠️ raccoon / deveco 已于 2026-12-19 接入（无逐包到期时间 ⇒ 有余额即 NEVER），
+    //    移出本哨兵表 —— 它们现在**必须**有 expiry 域（由不变式一双向点名）。
+    for (const id of ['cline', 'gemini']) {
       expect(runtimeOf(id)?.expiry, `${id} 不该有 expiry 域`).toBeUndefined()
     }
     // 清单本身不得含未接入渠道（否则 aggregate-adapter 会广告恒不可用的候选）。
-    expect(WIRED_EXPIRY_PROVIDERS).not.toContain('raccoon')
     expect(WIRED_EXPIRY_PROVIDERS).not.toContain('cline')
   })
 
   it('★ 未接入的渠道折算为 UNUSABLE（**不是 NEVER**）', async () => {
     // ⚠️ 若返回 NEVER，一个我们对其一无所知的渠道会被排在候选**最前**
     //（NEVER = 长期有效、可当选），而 UNUSABLE = 本次剔除。
+    // ⚠️ raccoon 已于 2026-12-19 接入，不再是「未接入」哨兵。
     const probe = createExpiryProbe({} as never, async () => undefined)
     expect(await probe('cline')).toBe(UNUSABLE)
-    expect(await probe('raccoon')).toBe(UNUSABLE)
     expect(await probe('not-a-channel')).toBe(UNUSABLE)
     expect(UNUSABLE).not.toBe(NEVER)
   })
@@ -247,8 +251,9 @@ describe('★★ 不变式三：AGGREGATE_CHANNELS 的真渠道都已接入临�
   /**
  * **显式豁免**（key = 渠道 id，value = **可核对的**理由）。
  *
- * ⚠️ 这些**不是**「忘了接线」，而是 `aggregate-expiry.ts` 模块头的逐渠道判据表
- * （`:76-82`）里**明文登记为「本插件未接入 → `UNUSABLE`」**的那一批。
+ * ⚠️ 这些**不是**「忘了接线」，而是 `aggregate-expiry.ts` 模块头的「逐渠道判据」
+ * 表里**明文登记为「本插件未接入 → `UNUSABLE`」**的那一批（按符号名引用，
+ * 不写行号 —— 那张表每次加减行都会漂移）。
  *   核对方式：读 `src/aggregate-expiry.ts` 的「逐渠道判据」表，或跑
  *   `pnpm vitest run tests/unit/expiry-runtime-parity.spec.ts` 看
  *   「未接入的渠道（清单外）在 runtime 里也**没有** expiry 域」那条用例 ——
@@ -267,14 +272,16 @@ const NOT_EXPIRY_WIRED = new Map<string, string>([
   //    的 `qoderFamilyExpiry`（走 `cachedBalance`）。留在本表会与「豁免表本身
   //    不得与清单重叠」那条用例直接冲突（重叠 = 豁免是假的）。
   //    移除本表才是这条红线的正确走法 —— 不许用「改断言」绕过。
-  ['cline', '余额报文无跨账号到期口径；aggregate-expiry.ts:82 登记为未接入'],
-  ['raccoon', '同上（aggregate-expiry.ts:82）'],
+  ['cline', '余额报文无跨账号到期口径；aggregate-expiry.ts 的「逐渠道判据」表登记为未接入'],
+  // ⚠️ raccoon 已于 2026-12-19 接进 WIRED + createProviderExpiry + raccoonExpiry
+  //    （无逐包到期时间 ⇒ 有余额即 NEVER 口径）；留在豁免表会与「豁免不得与清单
+  //    重叠」那条用例冲突。
   // ⚠️ minimax / minimaxintl **已于 2026-10-20 从本表移除**（用户报障：「MiniMax
   //    Code 积分也有到期时间，也应当有相同功能」）。它们已接上
   //    `WIRED_EXPIRY_PROVIDERS` + `createProviderExpiry()` 的 `minimaxExpiry`
   //    原语 ⇒ 留在本表会与「豁免表不得与清单重叠」那条用例直接冲突（重叠 =
   //    豁免是假的）。移除本表才是这条红线的正确走法 —— 不许用「改断言」绕过。
-  ['gemini', '同上（aggregate-expiry.ts:82）'],
+  ['gemini', '同上（aggregate-expiry.ts 的「逐渠道判据」表）'],
   ['opencode', '「余额」是本地派生的通道可用性、零网络，套折算骨架会发不存在的请求'],
   // ⚠️⚠️ **Codely**（Unity，2026-10-22 A6）：豁免理由与上面各家**都不同** ——
   //    它的余额端点「能读、且能归一到一个数」，**但上游根本不下发到期时间**。
@@ -296,9 +303,9 @@ const NOT_EXPIRY_WIRED = new Map<string, string>([
   // **未接临期折算**；余额报文 `points_entitlement` 只有聚合标量、没有
   // 每账号的重置/到期时刻（订阅池除外）⇒ 强行折算只能编一个假临期档。
   ['qurwork', '本次未接临期折算；余额报文只有聚合标量、无重置时刻（订阅池除外）⇒ 无可信的临期档数据源'],
-  // DevEco Code（2026-12-13）：有余额能力，但响应仅用于总余额展示，未提供逐包周期或到期元数据；
-  // 因此仍不参与临期折算，不能用假日期构造额度窗口。
-  ['deveco', '配额窗口只有窗口级重置时刻、无逐包到期或永久锁定元数据 ⇒ 暂不接临期折算'],
+  // ⚠️ DevEco Code 已于 2026-12-19 接进 WIRED + createProviderExpiry + devecoExpiry
+  //    （用户报障「有额度却进不了候选」；无逐包到期时间 ⇒ 有余额即 NEVER 口径，
+  //    不臆造窗口级重置时刻）。留在豁免表会与「豁免不得与清单重叠」用例冲突。
   // ── 2026-11-02 审查 B🟡-9：下面三家**已从本表移除**并真的接进清单 ──
   // ⚠️ 留这段是因为原豁免理由**本身是错的**，删掉会让后人重复同一个推理错误。
   //

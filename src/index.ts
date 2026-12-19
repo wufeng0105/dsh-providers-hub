@@ -313,6 +313,7 @@ import type { GeminiCredential } from './gemini.js'
 import { createGeminiSigStore } from './gemini-sigstore.js'
 import { OpencodeAdapter, registerOpencodeLlm } from './opencode-adapter.js'
 import { AUTO_PROVIDER, registerAutoLlm } from './auto-adapter.js'
+import { AggregateAliases } from './aggregate-aliases.js'
 import { AGGREGATE_PROVIDER, registerAggregateLlm } from './aggregate-adapter.js'
 // ⚠️ `createExpiryProbe` 从**底座**导入，不是从 `aggregate-adapter.js`
 //（它定义在 `aggregate-expiry.ts`，理由见该文件与 Task 7 的 Files 说明）。
@@ -358,6 +359,7 @@ import {
   registerChannelAccountProxyLookup,
 } from './channel-http-client.js'
 import { execFile } from 'node:child_process'
+import { resolveServiceName } from './service-name.js'
 
 /**
  * 懒加载的 OpenCode UA：首个请求要发时才探测本机 opencode 版本，探测一次即缓存。
@@ -398,6 +400,8 @@ function lazyOpencodeUserAgent(): () => string {
  * 8 秒足够覆盖正常路径（实测首字节 720ms 量级），又不会让 UI 干等太久。
  */
 const OPENCODE_CATALOG_TIMEOUT_MS = 8_000
+
+export { resolveGatewayModelId } from './openai-gateway/model-id.js'
 
 export const name = 'codearts-auth'
 // `connection` 刻意不列入静态 inject：它只由 Web bundle（dsh-client-connection）
@@ -5665,6 +5669,10 @@ export function apply(ctx: Context): void {
       return out
     },
     accountPool: pool,
+    // 豆包图片不走 base64：先读 DSH 请求版附件，再由适配器经官方页面上传，
+    // 最后以 block_type:10052 引用资源 URI。缺桥会让带图请求明确失败，不静默丢图。
+    readImage: makeReadImage(ctx),
+    readImageRequest: makeReadImageRequest(ctx),
     onCatalogLoaded: () => { broadcastCatalogChanged(ctx) },
     warn: (message) => ctx.logger.warn(message),
   })
@@ -7353,7 +7361,9 @@ async function fetchBalanceReading(
   // ⚠️ 赋给上面的可变引用 ⇒ 账号入库时清空折算缓存（见那里的注释）。
   sharedExpiryProbeRef = sharedExpiryProbe
 
+  const aliasHome = resolveJetHubHome(ctx)
   const aggregateAdapter = registerAggregateLlm(ctx, {
+    aliases: aliasHome ? new AggregateAliases(aliasHome, msg => ctx.logger?.warn?.(msg)) : undefined,
     accountPool: pool,
     expiryProbe: sharedExpiryProbe,
     // ⚠️ **函数**而非快照（P2）：设置面板改了拒绝表后，**下一次请求**就要生效。
@@ -8353,11 +8363,11 @@ async function fetchBalanceReading(
     },
     () => pool.nativeWebSearchEnabled(),
   )
-  ctx.provide('accountPool', pool)
+  ctx.provide(resolveServiceName(ctx, 'accountPool'), pool)
   // ⚠️ 与 `registerJetHubRpc` 的 `auths.officeace` 是**同一个对象**
   //（理由见上面 `officeaceAuthService` 的注释：两处各建一个会让守卫用例的
   //  spy 收不到调用）。
-  ctx.provide('officeaceAuth', officeaceAuthService as never)
+  ctx.provide(resolveServiceName(ctx, 'officeaceAuth'), officeaceAuthService as never)
   // ⚠️ **本 fork 独有**（modelscope）：`ModelscopeAuth extends Service`，
   //    构造时已由 cordis 自动注册为 `ctx.modelscopeAuth`（`super(ctx, `${product.id}Auth`)`），
   //    故这里**不需要**再 provide —— 与 accio 同款（它也没有 provide 行）。

@@ -1585,6 +1585,19 @@ export interface RpcModelListRequest {
 export interface RpcModelListEntry {
   id: string
   name: string
+  /** 目录声明的账号级限制，与用户手动关闭模型、运行时 429 冷却相互独立。 */
+  accountRestrictions?: readonly {
+    accountId: string
+    /**
+     * `quota` / `membership` / `unavailable` 是**目录里读到的**限制；
+     * `catalog-failed` 表示**这份目录根本没读成功**（Cookie 401、网关 5xx/429、
+     * 网络抖动）—— 它对该账号的**每个**模型都成立，不能与「目录里没有这个模型」
+     * 混成同一句文案，否则面板会把认证/网关故障误报成权限问题。
+     */
+    reason: 'quota' | 'membership' | 'unavailable' | 'catalog-failed'
+    /** 上游明确给出的额度重置时间（Unix 毫秒）。 */
+    resetAt?: number
+  }[]
   /**
    * 模型介绍（适配器从远端读到的原文，如 CodeArts 的
    * `【限时体验】许愿式编程一键成真`）。
@@ -1687,6 +1700,9 @@ export interface RpcModelSetDisabledResponse {
  * 余额仍由各渠道自己的面板负责 —— 否则打开面板就会对每个渠道打一次上游请求。
  */
 export interface RpcAggregateCandidate {
+  /** 只有用户覆盖过归属的候选才有默认分组。 */
+  defaultKey?: string
+  via?: 'id' | 'name' | 'patch'
   provider: string
   /** 该渠道的**真实** modelId（面板要让用户看到它以便人工核查）。 */
   realId: string
@@ -1723,6 +1739,9 @@ export interface RpcAggregateCandidate {
 
 /** 聚合设置面板的一个虚拟模型（`aggregate.catalog` 的条目）。 */
 export interface RpcAggregateModel {
+  defaultName?: string
+  customGroup?: boolean
+  hasCustomName?: boolean
   canonicalId: string
   name: string
   candidates: RpcAggregateCandidate[]
@@ -1737,6 +1756,9 @@ export interface RpcAggregateModel {
 
 /** RPC: 列出聚合目录（虚拟模型 + 各自候选 + 三态门控）响应 */
 export interface RpcAggregateCatalogResponse {
+  aliases?: import('./aggregate-aliases.js').ModelAlias[]
+  aliasWarning?: string
+  customNames?: Record<string, string>
   models: RpcAggregateModel[]
   /**
    * 当前排序模式（`'expiry'` = 按临期，升级前行为；`'manual'` = 按手工顺序）。

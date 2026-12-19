@@ -235,15 +235,21 @@ describe('★ P3：重定向取数必须能**反复**刷新（真实缺陷回归
     //
     // ⚠️ 宿主**本来就**按模型分开记录（`activeProviderByModel`），端点的
     //   `canonicalId` 参数也一直存在 —— 只是客户端从来没传。
-    expect(redirectBlock, '★ 取数必须传模型 id').toMatch(/readActiveProvider\(modelId\)/)
+    expect(redirectBlock, '★ 取数必须传模型 id').toMatch(/readActiveProvider\(modelId, sessionId\)/)
     expect(redirectBlock, '★ 不得退回无参调用（那正是本缺陷）')
       .not.toMatch(/readActiveProvider\(\)/)
+    // ★ 2026-12-18：还必须传**会话 id**（否则多会话同用 aggregate 时徽标串台 ——
+    //   用户报障：胶囊显示 Loomy，而当前会话实际用的不是它）。
+    expect(badge, 'sessionId 必须取自 props.sessionId')
+      .toMatch(/const sessionId = props\.sessionId/)
     // ★ 且模型 id 必须真的来自目录快照的 `current.model`（不是另造一份来源）。
     expect(badge, 'modelId 必须取自 current.model')
       .toMatch(/const modelId = state\?\.current\?\.model/)
     // ★ effect 依赖必须含 `modelId`：用户切模型时要立刻按新模型重查，
     //   否则会一直显示旧模型的渠道（与「定时器常驻」那条需求同因）。
-    expect(redirectBlock, '★ 依赖数组必须含 modelId')
-      .toMatch(/\}, \[isAggregate, readActiveProvider, modelId\]\)/)
+    // ★ 也必须含 `sessionId`（2026-12-18 复审）：切会话而模型不变时 effect 不重跑
+    //   ⇒ 60s 轮询沿用旧 sessionId ⇒ 仍是别的会话的渠道（与 modelId 那格同因）。
+    expect(redirectBlock, '★ 依赖数组必须含 modelId 与 sessionId')
+      .toMatch(/\}, \[isAggregate, readActiveProvider, modelId, sessionId\]\)/)
   })
 })

@@ -17,7 +17,7 @@
  * 模型的展开展示参与轮换的子列表中显示了」。
  *
  * ⇒ 面板不再显示「华为云 (2) / 腾讯 (5)」这类**分组标题**，模型直接平铺，
- * 全局按候选渠道数降序（`sortModelsForPanel`）。厂商信息仍可在每个模型**展开后的
+ * 自定义空组置顶，其余按展示名自然排序（`sortModelsForPanel`）。厂商信息仍可在每个模型**展开后的
  * 子列表**里逐条看到 —— 那里显示的才是用户真正要看的渠道维度信息。
  *
  * ⚠️ 随之删除了 `vendorOf` / `groupByVendor` / `VENDOR_OF`：去掉分组后它们
@@ -25,30 +25,17 @@
  * 死配置列为 Important 缺陷）。需要时 git 历史里可找回。
  */
 
-/**
- * 面板模型列表的排序：**全局按候选渠道数降序**（渠道多的在前 —— 冗余度高、
- * 最不容易挂），候选数相同时按 `canonicalId` 升序（结果稳定，便于断言与
- * 面板顺序稳定）。
- *
- * ## ⚠️ 与旧的「先按厂商分组再组内排序」的行为差异
- *
- * 旧实现会先按厂商分段，于是「华为云 6 个候选」可能排在「腾讯 2 个候选」**后面**
- *（因为厂商之间按厂商名升序）。去掉分组后是**全局**降序 —— 这正是本函数存在的原因，
- * 有一条用例专门锁住这个差异。
- *
- * ⚠️ **纯函数**：返回新数组，不改入参（React 靠引用变化重渲染）。
- * ⚠️ 畸形输入一律退化为空数组，不抛错（面板渲染不能因一条坏数据整体崩掉）。
- *
- * @param {Array<{ canonicalId: string, name?: string, candidates?: unknown[] }>} models
- * @returns {Array<unknown>}
- */
+const titleOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
+export const isEmptyGroup = m => m?.customGroup === true && (m?.candidates?.length ?? 0) === 0
+const modelTitle = m => String(m?.name || m?.canonicalId || '').trim()
+
+/** 只调整面板卡片顺序，候选轮换和运行目录保持原序。 */
 export function sortModelsForPanel(models) {
   if (!Array.isArray(models)) return []
-  return [...models].sort((a, b) => {
-    const byCount = (b?.candidates?.length ?? 0) - (a?.candidates?.length ?? 0)
-    if (byCount !== 0) return byCount
-    return String(a?.canonicalId ?? '').localeCompare(String(b?.canonicalId ?? ''))
-  })
+  return models.filter(m => m && typeof m.canonicalId === 'string').sort((a, b) =>
+    Number(isEmptyGroup(b)) - Number(isEmptyGroup(a))
+    || titleOrder.compare(modelTitle(a), modelTitle(b))
+    || String(a?.canonicalId ?? '').localeCompare(String(b?.canonicalId ?? '')))
 }
 
 /**
@@ -513,10 +500,26 @@ export function describeCandidateState(candidate, resolved) {
     }
   }
   if (state === 'default-rejected') {
+    // ⚠️⚠️ **文案必须与真实行为一致**（2026-12-19 双审 F2）：
+    //    这类渠道（`WIRED_EXPIRY_PROVIDERS` 之外的 6 家：cline / codely / gemini /
+    //    opencode / qiniu / qurwork）在 `auto` 路由里**会**作为
+    //    「末位后备」被尝试 —— 常规候选都不可用时才轮到它（宿主 `candidatesFor` 的
+    //    `backup`）。旧文案只写「默认不参与轮换」，与真实行为矛盾。
+    //
+    // ⚠️ **已知限制（刻意登记，不修）**：未接入临期折算的渠道**无法被「完全排除」**。
+    //    面板上的「关掉」写的是 `aggregate.setAllowed(false)`（回到默认态），而默认态
+    //    = 「排不进常规、但仍是末位后备」；`setAllowed(false)` 走 `withoutAllowed`
+    //    **直接删键** ⇒ 用户「显式关掉」与「从没选过」**逐字节不可区分**（宿主两条
+    //    路径的 targets 实测相同）。要真正排除需走拒绝表（`aggregate.setRejected`），
+    //    而面板对这类渠道**不提供**该入口（见 `candidateToggleAction` 的四行表：
+    //    `allowed` + 未接入那一格刻意写 `setAllowed(false)`，否则拒绝表会被写进一批
+    //    永不起作用的条目）。⇒ 不引入第三态（那会让门控语义与面板各多一套判据），
+    //    只把话说清楚。
     return {
-      label: '无临期积分 · 未参与',
-      title: '该渠道没有临期积分折算，默认不参与轮换。点击手工打开'
-        + '（打开后它会排在所有能算出临期的候选之后）。',
+      label: '无临期积分 · 仅后备',
+      title: '该渠道没有临期积分折算，默认不参与轮换；'
+        + '当常规候选都不可用时会作为末位后备被尝试。点击手工打开'
+        + '（打开后它会排进常规候选，但仍排在所有能算出临期的候选之后）。',
       pressed: false,
     }
   }

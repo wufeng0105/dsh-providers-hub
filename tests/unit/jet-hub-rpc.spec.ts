@@ -1354,6 +1354,16 @@ describe('model.list / model.setDisabled 端点', () => {
    * ⚠️ 并钉住「缺失不写空串」—— 空串会让客户端画出 0 高度的第二行（行距变松），
    * 而且与「上游确实给了空介绍」无法区分。
    */
+  it('model.list 透传目录中的账号级限制，不写入模型开关', async () => {
+    const accountRestrictions = [{ accountId: 'a', reason: 'quota' as const, resetAt: 1800000000000 }]
+    const { call } = registerEndpoints({
+      models: [],
+      modelAdapters: { today: { listAllModels: () => [{ id: 'm', name: 'M · x4', accountRestrictions }] } },
+    })
+    const result = await call('model.list', { provider: 'today' })
+    expect(result.value).toMatchObject({ models: [{ id: 'm', disabled: false, dead: false, accountRestrictions }] })
+  })
+
   describe('★ model.list 的 description（模型介绍）', () => {
     it('★★★ 远端带介绍 ⇒ 原样出现在条目上（不裁前缀、不改写）', async () => {
       const { call } = registerEndpoints({
@@ -7022,6 +7032,32 @@ describe('★★ 聚合门控 / 手工排序端点', () => {
     return { call, pool, storedValue: () => stored }
   }
 
+  it.each(['createGroup', 'renameGroup', 'moveCandidates', 'mergeGroup', 'deleteGroup', 'clearName'])(
+    'aggregate.%s 复用管理端点并透传原子操作与错误', async action => {
+      const editAliases = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('目标冲突'))
+      const { call } = setup({ aggregate: { editAliases } })
+      const payload = { from: 'pool', to: 'target' }
+      expect((await call('aggregate.' + action, payload)).ok).toBe(true)
+      expect(editAliases).toHaveBeenCalledWith(action, payload)
+      expect((await call('aggregate.' + action, payload)).error?.message).toBe('目标冲突')
+    },
+  )
+
+  it('aggregate.setAlias 透传修改和冲突，映射后的开关仍写回原分组', async () => {
+    const payload = { provider: 'buddy', realId: 'm', target: 'new', expected: null }
+    const setAlias = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('映射冲突'))
+    const { call, pool } = setup({ aggregate: { setAlias, gateKey: () => 'old' } })
+    expect((await call('aggregate.setAlias', payload)).ok).toBe(true)
+    expect(setAlias).toHaveBeenCalledWith(payload)
+    expect((await call('aggregate.setAlias', payload)).error?.message).toBe('映射冲突')
+    expect((await setup().call('aggregate.setAlias', payload)).ok).toBe(false)
+    const row = { canonicalId: 'new', provider: 'buddy', realId: 'm' }
+    await call('aggregate.setAllowed', { ...row, allowed: true })
+    expect(pool.listAggregateAllowed()).toEqual({ old: { buddy: { m: true } } })
+    await call('aggregate.setRejected', { ...row, rejected: true })
+    expect(pool.listAggregateRejections()).toEqual({ old: { buddy: { m: true } } })
+  })
+
   it('aggregate.setAllowed：三字段必填，缺一即 bad-request', async () => {
     const { call } = setup()
     for (const bad of [
@@ -7131,19 +7167,20 @@ describe('★★ 聚合门控 / 手工排序端点', () => {
   })
 
   it('★★ aggregate.rejectNonExpiring：只清**未接入**渠道的白名单（keep 集合必须来自权威常量）', async () => {
-    // ⚠️⚠️ 判据必须**行为化**：在**已接入**渠道（buddy）与**未接入**渠道（raccoon）上
+    // ⚠️⚠️ 判据必须**行为化**：在**已接入**渠道（buddy）与**未接入**渠道（cline）上
     //    各播一条白名单，然后断言「只掉了未接入的那条」。
     //    若实现把 `WIRED_EXPIRY_PROVIDERS` 写死成一份副本（或写错方向），
     //    已接入渠道的手工打开会被**静默清掉** —— 而那是用户有意义的设置。
+    //    ⚠️ raccoon 已于 2026-12-19 接入折算，不再是「未接入」样本。
     const { call, pool } = setup()
     await call('aggregate.setAllowed', {
       canonicalId: 'a', provider: 'buddy', realId: 'keep-me', allowed: true,
     })
     await call('aggregate.setAllowed', {
-      canonicalId: 'a', provider: 'raccoon', realId: 'drop-me-1', allowed: true,
+      canonicalId: 'a', provider: 'cline', realId: 'drop-me-1', allowed: true,
     })
     await call('aggregate.setAllowed', {
-      canonicalId: 'b', provider: 'raccoon', realId: 'drop-me-2', allowed: true,
+      canonicalId: 'b', provider: 'cline', realId: 'drop-me-2', allowed: true,
     })
 
     const result = await call('aggregate.rejectNonExpiring', {})
@@ -7159,7 +7196,7 @@ describe('★★ 聚合门控 / 手工排序端点', () => {
   it('★ 幂等：再点一次 cleared === 0 且仍回 ok:true（不是错误）', async () => {
     const { call } = setup()
     await call('aggregate.setAllowed', {
-      canonicalId: 'a', provider: 'raccoon', realId: 'r', allowed: true,
+      canonicalId: 'a', provider: 'cline', realId: 'r', allowed: true,
     })
     expect((await call('aggregate.rejectNonExpiring', {})).value).toMatchObject({ cleared: 1 })
     const again = await call('aggregate.rejectNonExpiring', {})

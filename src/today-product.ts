@@ -82,15 +82,32 @@ export interface TodayModelEntry {
   readonly optionId: string
   readonly id: string
   readonly name: string
+  readonly creditsRate?: number
+  /** 只要有该字段，该账号就不可选择这个模型。 */
+  readonly restriction?: 'quota' | 'membership' | 'unavailable'
+  readonly resetAt?: number
+  readonly description?: string
+  /**
+   * 目录标签（`data.official.items[].tags[].text`，如 `Pro`）的展示位。
+   *
+   * ⚠️ 形状对齐宿主 `LlmModelInfo.badge`（`{ text, tone }`），**不是**私有结构：
+   * 它经 `CatalogEntry.badge` 透到 `listModels()`，宿主选择器会真的画出来。
+   *
+   * ⚠️ 为什么不用 `description`（2026-12-19 双审 S1）：DSH composer **不渲染**
+   * `description`（只作搜索键），标签放那里等于用户看不见；而「免费」类
+   * **解释性长文本**也不该进 `name`（本仓 cline 铁律只针对「免费」标记，
+   * 且把长句写进 name 会污染聚合的展示名）⇒ 标签走 badge、长文本留 description。
+   */
+  readonly badge?: { readonly text: string; readonly tone: 'info' }
   readonly contextWindow?: number
   readonly maxTokens?: number
 }
 
 /**
- * 已知模型兜底表。
+ * 已知模型元数据。
  *
- * 上游真实可用清单由 `GET /v1/pricing/status` 的 `modelOptions.options[]` 实时下发
- * （随账号套餐变化）。这里仅作无缓存/探测失败时的保守兜底与显示名参考；
+ * 上游真实可用清单由 `GET /v1/model-services/catalog` 的 `data.official.items[]` 实时下发
+ * （随账号套餐变化）。这里仅提供模型显示名和已知上下文、输出上限；
  * 未知模型 id 仍可按 `model.<id>` 约定透传给上游判定。
  */
 export const TODAY_KNOWN_MODELS: readonly TodayModelEntry[] = Object.freeze([
@@ -120,7 +137,7 @@ export const TODAY_KNOWN_MODELS: readonly TodayModelEntry[] = Object.freeze([
 /** 按 id 或 optionId 解析模型，未收录时按 `model.<bare>` 动态构造。 */
 export function resolveTodayModelEntry(modelId: string): TodayModelEntry | undefined {
   const needle = modelId.trim().toLowerCase()
-  if (needle.length === 0) return undefined
+  if (!needle || /^(?:model\.)?(?:mode|custom)\./.test(needle)) return undefined
   for (const m of TODAY_KNOWN_MODELS) {
     if (needle === m.id || needle === m.optionId || needle === `model.${m.id}`) {
       return m
